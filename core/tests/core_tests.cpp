@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <functional>
+#include <span>
 #include <string_view>
 #include <tuple>
 #include <array>
@@ -40,6 +41,7 @@
 #include "b265.h"
 #include "fixed_row.h"
 #include "fold.h"
+#include "shown_when.h"
 
 using echo::Echo;
 using Vec = std::vector<double>;
@@ -68,6 +70,7 @@ constexpr double kSrLoopDb = 0.5;          // srIndependence: loop filter vs 48 
 constexpr double kTapeSamples = 0.01;      // tapeLaw: vs the full-rate tape model, samples
 constexpr double kTapeCents = 2.5;         // tapeLaw: speed, cents
 constexpr double kRepitchCents = 1.0;      // repitchCents: output pitch vs 1 - dD/dt
+constexpr double kLawRoundTrip = 1e-12;    // paramLaws: toNorm(fromNorm(v)) vs v, and fromNorm(toNorm(x)) vs x as a fraction of the range
 constexpr double kClearFade = 1e-12;       // clearFade, clearLiveWet: vs the no-Clear output x the ramp
 }  // namespace tol
 
@@ -3186,6 +3189,331 @@ bool abiParamClasses(Detail& d) {
   return true;
 }
 
+// ADR-203 (module 1.0 bar row 16, T-022): every key has a display name and a
+// normalised law that maps [0, 1] onto its range and back. Exact where the law is
+// exact (both ends, io's centre, every stepped index), tight where it is
+// transcendental: kLawRoundTrip = 1e-12 is ~4 orders above the double rounding of
+// pow + log (about 1e-16 relative) and ~9 below any slip a human could hear or a
+// plausible wrong law could hide in.
+// The table-shape detectors, over any span of ParamDefs so the suite can feed them a
+// tampered copy (critic T-022 M3): each clause below has a plant that breaks exactly it.
+bool lawShape(std::span<const echo::ParamDef> ps, Detail& d) {
+  for (const auto& p : ps) {
+    const std::string key(p.key);
+    const std::string_view law = p.law;
+    REQUIRE((law == "step") == p.stepped, "%s: law %.*s but the key is %s", key.c_str(), static_cast<int>(law.size()), law.data(),
+            p.stepped ? "stepped" : "a scalar");
+    REQUIRE(law != "log" || p.min > 0, "%s: a log law needs min > 0, min is %g", key.c_str(), p.min);
+    REQUIRE(law != "io" || (p.min == -24 && p.max == 24 && p.unit == "dB"), "%s: io is the +-24 dB law, this runs %g ... %g", key.c_str(),
+            p.min, p.max);
+    REQUIRE(p.min < p.max, "%s: empty range %g ... %g", key.c_str(), p.min, p.max);
+    REQUIRE(!p.stepped || (p.min == std::round(p.min) && p.max == std::round(p.max)), "%s: a stepped key's ends are not whole (%g ... %g)",
+            key.c_str(), p.min, p.max);
+  }
+  return true;
+}
+
+bool paramLaws(Detail& d) {
+  using namespace echo;
+  // Names and laws as the host reads them (nameOf / lawOf are where the two ADR-203 plants substitute).
+  for (int k = 0; k < kNumParams; ++k) {
+    const std::string key(kParams[static_cast<std::size_t>(k)].key);
+    const std::string_view law = lawOf(k);
+    REQUIRE(!nameOf(k).empty(), "%s has no display name", key.c_str());
+    REQUIRE(law == "lin" || law == "log" || law == "io" || law == "step", "%s has no normalised law (reads \"%.*s\")", key.c_str(),
+            static_cast<int>(law.size()), law.data());
+  }
+  // The table's shape: once on the real table (a tampered copy when a test-side plant is up).
+  std::vector<ParamDef> table(kParams.begin(), kParams.end());
+  if (plant::shapeStepLawLin) table[kTimeMode].law = "lin";
+  if (plant::shapeLogMinZero) table[kTimeMs].min = 0;
+  if (plant::shapeIoRange) table[kInGain].min = -12, table[kInGain].max = 12;
+  if (plant::shapeEmptyRange) table[kMix].max = table[kMix].min;
+  if (plant::shapeStepFraction) table[kDiv].max = 21.5;
+  if (!lawShape(table, d)) return false;
+
+  const auto closeTo = [](double a, double b, double rel) { return std::fabs(a - b) <= rel * std::max(std::fabs(a), std::fabs(b)); };
+  for (int k = 0; k < kNumParams; ++k) {
+    const ParamDef& p = kParams[static_cast<std::size_t>(k)];
+    const std::string key(p.key);
+    const std::string_view law = lawOf(k);
+    const double inf = std::numeric_limits<double>::infinity(), nan = std::numeric_limits<double>::quiet_NaN();
+
+    REQUIRE(fromNorm(k, 0.0) == p.min, "%s: fromNorm(0) = %.17g, not min %.17g", key.c_str(), fromNorm(k, 0.0), p.min);
+    REQUIRE(fromNorm(k, 1.0) == p.max, "%s: fromNorm(1) = %.17g, not max %.17g", key.c_str(), fromNorm(k, 1.0), p.max);
+    REQUIRE(toNorm(k, p.min) == 0.0 && toNorm(k, p.max) == 1.0, "%s: toNorm does not map min to 0 and max to 1", key.c_str());
+    if (law == "io") REQUIRE(fromNorm(k, 0.5) == 0.0, "%s: fromNorm(0.5) = %.17g dB, not exactly 0", key.c_str(), fromNorm(k, 0.5));
+
+    // Out of range clamps to the ends; NaN reads as the default (poll 2026-10-28).
+    REQUIRE(fromNorm(k, -0.5) == p.min && fromNorm(k, -inf) == p.min, "%s: v below 0 does not clamp to min", key.c_str());
+    REQUIRE(fromNorm(k, 1.5) == p.max && fromNorm(k, inf) == p.max, "%s: v above 1 does not clamp to max", key.c_str());
+    REQUIRE(fromNorm(k, nan) == p.def, "%s: fromNorm(NaN) = %.17g, not the default %g", key.c_str(), fromNorm(k, nan), p.def);
+    REQUIRE(toNorm(k, p.min - 1) == 0.0 && toNorm(k, -inf) == 0.0, "%s: x below min does not clamp to 0", key.c_str());
+    REQUIRE(toNorm(k, p.max + 1) == 1.0 && toNorm(k, inf) == 1.0, "%s: x above max does not clamp to 1", key.c_str());
+    REQUIRE(toNorm(k, nan) == toNorm(k, p.def), "%s: toNorm(NaN) = %.17g, not toNorm(default) = %.17g", key.c_str(), toNorm(k, nan),
+            toNorm(k, p.def));
+
+    // The declared law, not just a law that inverts itself: an interior point against each formula (critic T-022 H1).
+    if (law == "lin") {
+      const double mid = (p.min + p.max) / 2;
+      REQUIRE(std::fabs(fromNorm(k, 0.5) - mid) <= tol::kLawRoundTrip * (p.max - p.min), "%s: lin fromNorm(0.5) = %.17g, not the midpoint %.17g",
+              key.c_str(), fromNorm(k, 0.5), mid);
+    } else if (law == "log") {
+      const double geo = std::sqrt(p.min * p.max);
+      REQUIRE(closeTo(fromNorm(k, 0.5), geo, tol::kLawRoundTrip), "%s: log fromNorm(0.5) = %.17g, not the geometric mean %.17g", key.c_str(),
+              fromNorm(k, 0.5), geo);
+    } else if (law == "io") {
+      REQUIRE(fromNorm(k, 0.25) == -12.0 && fromNorm(k, 0.75) == 12.0, "%s: io fromNorm(0.25, 0.75) = %.17g, %.17g, not -12, 12", key.c_str(),
+              fromNorm(k, 0.25), fromNorm(k, 0.75));
+    } else {
+      const double n1 = p.max - p.min;  // n - 1
+      for (double i : {0.0, std::floor((n1 - 1) / 2), n1 - 1}) {
+        REQUIRE(fromNorm(k, (i + 0.4) / n1) == p.min + i, "%s: step fromNorm((%g + 0.4)/(n-1)) = %.17g, not index %g", key.c_str(), i,
+                fromNorm(k, (i + 0.4) / n1), i);
+        REQUIRE(fromNorm(k, (i + 0.6) / n1) == p.min + i + 1, "%s: step fromNorm((%g + 0.6)/(n-1)) = %.17g, not index %g", key.c_str(), i,
+                fromNorm(k, (i + 0.6) / n1), i + 1);
+      }
+    }
+
+    // Monotone non-decreasing, inside the range, over a fine grid; the round trip v -> x -> v.
+    double prev = p.min;
+    for (int i = 0; i <= 1000; ++i) {
+      const double v = i / 1000.0, x = fromNorm(k, v);
+      REQUIRE(x >= p.min && x <= p.max, "%s: fromNorm(%g) = %.17g leaves [min, max]", key.c_str(), v, x);
+      REQUIRE(x >= prev, "%s: fromNorm falls at v = %g (%.17g after %.17g)", key.c_str(), v, x, prev);
+      prev = x;
+      if (!p.stepped) {
+        const double back = toNorm(k, x);
+        REQUIRE(std::fabs(back - v) <= tol::kLawRoundTrip, "%s: toNorm(fromNorm(%g)) = %.17g, off by %.3g", key.c_str(), v, back,
+                std::fabs(back - v));
+      } else {
+        REQUIRE(x == std::round(x), "%s: fromNorm(%g) = %.17g is not an integer", key.c_str(), v, x);
+      }
+    }
+    // x -> v -> x at min, default, max (continuous keys), as a fraction of the range.
+    if (!p.stepped)
+      for (double x : {p.min, p.def, p.max}) {
+        const double back = fromNorm(k, toNorm(k, x));
+        REQUIRE(std::fabs(back - x) <= tol::kLawRoundTrip * (p.max - p.min), "%s: fromNorm(toNorm(%.17g)) = %.17g", key.c_str(), x, back);
+      }
+    // Stepped: every index returns to itself exactly, and v = index / (n - 1).
+    if (p.stepped)
+      for (double i = p.min; i <= p.max; i += 1.0) {
+        const double v = toNorm(k, i);
+        REQUIRE(v == (i - p.min) / (p.max - p.min), "%s: toNorm(%g) = %.17g is not index / (n - 1)", key.c_str(), i, v);
+        REQUIRE(fromNorm(k, v) == i, "%s: index %g comes back as %.17g", key.c_str(), i, fromNorm(k, v));
+      }
+  }
+  return true;
+}
+
+// GUI-21 (T-022, D-053 ruling 4): the face hides a key that cannot act, and each hide condition (spec/params.json
+// `shownWhen`, mirrored in core/tests/shown_when.h and held equal by check_manifest.py) is proved HERE against the
+// engine, not just against the SPEC's prose.
+//  - A hidden key is inert: for every combination of the labels the condition names under which it is FALSE (and, for
+//    a time key, under every setting of the other time-behaviour keys: change, tempo mode, law), a scenario that would
+//    expose the key if it acted is rendered with the key at its default and with it moved (set at the start; changed
+//    mid-render). The renders must be BIT-IDENTICAL.
+//  - A drawn key acts: in every state where the condition is TRUE the same scenario with the key moved must DIFFER.
+//    That is the positive control: it proves the scenario can see the key, and, because it runs in every drawn state,
+//    that a condition drawing a key where it cannot act (too wide) is as red as one hiding a key where it acts.
+// The scenario: stereo noise through 0.95 s at 48 kHz, wet audible (mix 60 %, feedback 50 %), modulation live (5 ms deep,
+// 2 Hz, spread 40 %), the loop filter on, time.change crossfade (a repitch glide of 0.3 s is still in flight when the tempo moves, and a key's
+// move in flight keeps its own latch, so time.tempoMode would never be seen). The key-driven moves are time.ms (9000, 60, 90, 2200 ms) and time.div (4 bars,
+// 1/16, 1/8, 1/4) at 0, 0.10, 0.30 and 0.45 s: a shortening and a lengthening move past the 3 s fallback and a plain glide.
+// The tempo is 120 bpm, a ramp to 160 from 0.30 to 0.50 s, and a step to 20 bpm at 0.60 s (a lengthening past the
+// fallback under a tempo move). A key's moved value never makes a move the base render did not make: only the key does.
+struct HideSetting { int key; double v; };
+struct HideScript {
+  std::vector<HideSetting> start;
+  std::vector<std::pair<long, HideSetting>> later;
+};
+
+double hideBpm(long pos) {
+  const double t = static_cast<double>(pos) / kSr;
+  if (t < 0.30) return 120.0;
+  if (t < 0.50) return 120.0 + 40.0 * (t - 0.30) / 0.20;
+  if (t < 0.60) return 160.0;
+  return 20.0;
+}
+
+// Blocks of at most 128 samples cut at every setting, the host tempo per block (run() holds one tempo for the render).
+Out hideRender(const HideScript& s, const Vec& in) {
+  auto e = std::make_unique<Echo>();
+  e->prepare(kSr, 4096);
+  for (const auto& st : s.start) e->setParam(st.key, st.v);
+  const long n = static_cast<long>(in.size());
+  auto later = s.later;
+  std::stable_sort(later.begin(), later.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+  Out o{zeros(n), zeros(n)};
+  std::size_t ei = 0;
+  for (long pos = 0; pos < n;) {
+    while (ei < later.size() && later[ei].first <= pos) e->setParam(later[ei].second.key, later[ei].second.v), ++ei;
+    long len = std::min<long>(128, n - pos);
+    if (ei < later.size()) len = std::min(len, later[ei].first - pos);
+    len = std::max<long>(1, len);
+    const auto u = static_cast<std::size_t>(pos);
+    e->process(in.data() + u, in.data() + u, o.L.data() + u, o.R.data() + u, static_cast<int>(len), hideBpm(pos));
+    pos += len;
+  }
+  return o;
+}
+
+// The values a key is moved to (never its default). time.ms and time.div are moved as whole sequences instead (below).
+std::vector<double> hideAlts(int k) {
+  using namespace echo;
+  const ParamDef& p = kParams[static_cast<std::size_t>(k)];
+  if (k == kModSeed) return {777, 65535};
+  if (p.stepped) {
+    std::vector<double> v;
+    for (std::size_t i = 0; i < p.labels.size(); ++i)
+      if (static_cast<double>(i) != p.def) v.push_back(static_cast<double>(i));
+    return v;
+  }
+  if (k == kGlide) return {0.02, 4.0};
+  if (k == kXfadeMs) return {2.0, 300.0};
+  if (p.key.ends_with("hpHz")) return {1500.0};
+  return {700.0};  // a cut's high side
+}
+
+bool hideProof(Detail& d, bool report) {
+  using namespace echo;
+  g_rng = 11;
+  Vec in(S(0.95));
+  for (auto& v : in) v = 0.5 * noise();
+
+  const double kMs[2][4] = {{9000, 60, 90, 2200}, {7000, 40, 140, 3100}};   // base, moved
+  const double kDv[2][4] = {{21, 3, 6, 9}, {19, 2, 8, 12}};
+  const double kAt[4] = {0.0, 0.10, 0.30, 0.45};
+  const std::vector<std::pair<int, double>> kFixed = {{kMix, 60}, {kFb, 50}, {kModDepth, 5}, {kModRate, 2}, {kModSpread, 40},
+                                                           {kChange, 1}};  // crossfade: a key's move settles in a fade, so the tempo's moves reach a head at rest
+
+  // One render: `state` sets the condition's keys (key -> label index) and `ctx` the nuisance keys; `moved` says how the key under
+  // proof differs (0 = at its default; 1 = moved from the start; 2 = moved at 0.25 s, or from the second move on for the time keys).
+  auto script = [&](int K, const std::vector<std::pair<int, int>>& state, const std::vector<std::pair<int, int>>& ctx, int moved, double alt) {
+    HideScript s;
+    for (const auto& f : kFixed) s.start.push_back({f.first, f.second});
+    for (const auto& c : ctx) s.start.push_back({c.first, static_cast<double>(c.second)});
+    for (const auto& c : state) s.start.push_back({c.first, static_cast<double>(c.second)});
+    for (int i = 0; i < 4; ++i) {
+      const int seq = (moved == 1 || (moved == 2 && i >= 2)) ? 1 : 0;
+      const double ms = K == kTimeMs ? kMs[seq][i] : kMs[0][i], dv = K == kDiv ? kDv[seq][i] : kDv[0][i];
+      if (i == 0) s.start.push_back({kTimeMs, ms}), s.start.push_back({kDiv, dv});
+      else s.later.push_back({S(kAt[i]), {kTimeMs, ms}}), s.later.push_back({S(kAt[i]), {kDiv, dv}});
+    }
+    if (K != kTimeMs && K != kDiv) {
+      if (moved == 1) s.start.push_back({K, alt});
+      if (moved == 2) s.later.push_back({S(0.25), {K, alt}});
+    }
+    return s;
+  };
+  auto same = [](const Out& a, const Out& b, long* at) {
+    for (std::size_t i = 0; i < a.L.size(); ++i)
+      if (a.L[i] != b.L[i] || a.R[i] != b.R[i]) { *at = static_cast<long>(i); return false; }
+    return true;
+  };
+  auto name = [](const std::vector<std::pair<int, int>>& st) {
+    std::string t;
+    for (const auto& c : st) {
+      const ParamDef& p = kParams[static_cast<std::size_t>(c.first)];
+      t += (t.empty() ? "" : ", ") + std::string(p.key) + " = " + std::string(c.second < static_cast<int>(p.labels.size()) ? p.labels[static_cast<std::size_t>(c.second)] : "?");
+    }
+    return t;
+  };
+
+  const auto conds = hide::conditions();
+  for (const hide::Cond& c : conds) {
+    const int K = c.key;
+    const std::string key(kParams[static_cast<std::size_t>(K)].key);
+    // The keys the condition names, in table order, and the nuisance keys (the time behaviour keys it does not name).
+    std::vector<int> refs;
+    for (int a = 0; a < c.n; ++a)
+      for (int e = 0; e < c.any[static_cast<std::size_t>(a)].n; ++e) refs.push_back(c.any[static_cast<std::size_t>(a)].all[static_cast<std::size_t>(e)].key);
+    std::sort(refs.begin(), refs.end());
+    refs.erase(std::unique(refs.begin(), refs.end()), refs.end());
+    for (int r : refs) {
+      REQUIRE(r != K, "%s: a condition may not name its own key", key.c_str());
+      REQUIRE(kParams[static_cast<std::size_t>(r)].stepped, "%s: a condition names %.*s, which is not a stepped key", key.c_str(),
+              static_cast<int>(kParams[static_cast<std::size_t>(r)].key.size()), kParams[static_cast<std::size_t>(r)].key.data());
+    }
+    std::vector<int> nuisance;
+    if (key.starts_with("time."))
+      for (int n : {kChange, kTempoMode, kLaw})
+        if (n != K && std::find(refs.begin(), refs.end(), n) == refs.end()) nuisance.push_back(n);
+
+    // The alternatives of the moved key.
+    std::vector<double> alts = hideAlts(K);
+    if (K == kTimeMs || K == kDiv) alts = {0.0};  // a sequence, not a value
+
+    auto each = [&](const std::vector<int>& ks, const std::function<bool(const std::vector<std::pair<int, int>>&)>& fn) {
+      std::vector<int> at(ks.size(), 0);
+      for (;;) {
+        std::vector<std::pair<int, int>> st;
+        for (std::size_t i = 0; i < ks.size(); ++i) st.push_back({ks[i], at[i]});
+        if (!fn(st)) return false;
+        std::size_t i = 0;
+        for (; i < ks.size(); ++i) {
+          if (++at[i] < static_cast<int>(kParams[static_cast<std::size_t>(ks[i])].labels.size())) break;
+          at[i] = 0;
+        }
+        if (i == ks.size()) return true;
+      }
+    };
+
+    // Two passes over the states, hidden ones first: a condition that hides a key where it acts must fail as THAT (the key's render
+    // changes), not as a drawn state's positive control that happens to come earlier in label order.
+    int hiddenStates = 0, drawnStates = 0, hiddenRenders = 0;
+    for (const bool hiddenPass : {true, false}) {
+      const bool ok = each(refs, [&](const std::vector<std::pair<int, int>>& st) {
+        std::array<int, kNumParams> label{};
+        for (const auto& s : st) label[static_cast<std::size_t>(s.first)] = s.second;
+        const bool drawn = hide::drawn(c, label);
+        if (drawn == hiddenPass) return true;
+        if (!drawn) {
+          ++hiddenStates;
+          return each(nuisance, [&](const std::vector<std::pair<int, int>>& ctx) {
+            const Out base = hideRender(script(K, st, ctx, 0, 0), in);
+            for (double alt : alts)
+              for (int moved : {1, 2}) {
+                const Out o = hideRender(script(K, st, ctx, moved, alt), in);
+                ++hiddenRenders;
+                long at = 0;
+                if (!same(base, o, &at)) {
+                  char b[400];
+                  std::snprintf(b, sizeof b, "%s is hidden when %s (%s), yet moving it %s changes the render (first at sample %ld: %.17g vs %.17g)", key.c_str(),
+                                name(st).c_str(), ctx.empty() ? "the other keys at their defaults" : name(ctx).c_str(), moved == 1 ? "from the start" : "mid-render", at, base.L[static_cast<std::size_t>(at)],
+                                o.L[static_cast<std::size_t>(at)]);
+                  d = b;
+                  return false;
+                }
+              }
+            return true;
+          });
+        }
+        ++drawnStates;
+        std::vector<std::pair<int, int>> none;
+        const Out base = hideRender(script(K, st, none, 0, 0), in);
+        const Out o = hideRender(script(K, st, none, 1, alts.front()), in);
+        long at = 0;
+        if (same(base, o, &at)) {
+          char b[300];
+          std::snprintf(b, sizeof b, "%s is drawn when %s, yet moving it changes nothing: the scenario cannot see it, or the condition is too wide", key.c_str(),
+                        name(st).c_str());
+          d = b;
+          return false;
+        }
+        return true;
+      });
+      if (!ok) return false;
+    }
+    if (report)
+      std::printf("  HIDE %-15s hidden states %2d (%3d moved renders, all bit-identical), drawn states %2d (each differs)\n", key.c_str(), hiddenStates,
+                  hiddenRenders, drawnStates);
+  }
+  return true;
+}
+bool hideConditions(Detail& d) { return hideProof(d, g_report); }
+
 // process() is safe in place (inL == outL, inR == outR): bit-identical to the
 // same render out of place, in every routing, at block sizes 1, 64 and 4096,
 // through a wake from rest. Settles T-007's signature item.
@@ -4858,6 +5186,12 @@ const std::vector<Check> kChecks = {
      b408Controls, {"foldScaleSlip", "foldNotchUnsmoothed", "foldOctaveNarrow"}},
     {"B408 colouring flag: standard routing, 0 < |tL - tR| < 40 ms (whole us); standard-routing offsets comb, ping-pong and mid/side offsets do not", b408Zone,
      {"zoneAnyMode", "zoneAtEqual"}},
+    // ---- M3, T-022 ----
+    {"ADR-203: every key has a display name and a normalised law mapping [0, 1] onto its range and back (ends exact, io centre 0 dB, stepped index/(n-1))",
+     paramLaws, {"paramNoLaw", "paramNoName", "normRoundTripOff", "logLawLinear", "stepFloors", "shapeStepLawLin", "shapeLogMinZero",
+                 "shapeIoRange", "shapeEmptyRange", "shapeStepFraction"}},
+    {"GUI-21: a key the face hides cannot act (bit-identical renders with it moved, in every state its condition is false); a key it draws does (the same scenario differs, in every state its condition is true)",
+     hideConditions, {"hideWrongCondition", "hideTooWide"}},
 };
 
 #ifdef ECHO_PLANTS
@@ -4919,6 +5253,10 @@ bool* plantFlag(std::string_view n) {
       {"movingHeadStopsDead", &movingHeadStopsDead}, {"followHandoverStopsDead", &followHandoverStopsDead}, {"followCapDropsLengthening", &followCapDropsLengthening}, {"followCapDropsShortening", &followCapDropsShortening},
       {"followKeepsStaleSpeed", &followKeepsStaleSpeed}, {"keyFadeChains", &keyFadeChains}, {"tempoTickRelatches", &tempoTickRelatches},
       {"keyedRowSwapped", &keyedRowSwapped}, {"stateDropsInactiveKey", &stateDropsInactiveKey}, {"stateTrimsValue", &stateTrimsValue},
+      {"paramNoLaw", &paramNoLaw}, {"paramNoName", &paramNoName}, {"normRoundTripOff", &normRoundTripOff},
+      {"logLawLinear", &logLawLinear}, {"stepFloors", &stepFloors}, {"shapeStepLawLin", &shapeStepLawLin}, {"shapeLogMinZero", &shapeLogMinZero},
+      {"shapeIoRange", &shapeIoRange}, {"shapeEmptyRange", &shapeEmptyRange}, {"shapeStepFraction", &shapeStepFraction},
+      {"hideWrongCondition", &hideWrongCondition}, {"hideTooWide", &hideTooWide},
   };
   for (const auto& p : table)
     if (n == p.n) return p.f;
@@ -5047,6 +5385,14 @@ int main(int argc, char** argv) {
     if (std::string_view(argv[a]) == "--threads") g_threads = std::atoi(argv[a + 1]);
   // --click-report: print every click reading (threshold lifted), clean and,
   // in echo_plants, under each click plant. The numbers the threshold is set on.
+  // --hide-report: the hide-condition proof's coverage, key by key (T-022): states proved hidden and drawn.
+  if (argc > 1 && std::string_view(argv[1]) == "--hide-report") {
+    g_report = true;
+    Detail d;
+    const bool ok = hideConditions(d);
+    std::printf("  HIDE %s\n", ok ? "all conditions hold" : d.c_str());
+    return ok ? 0 : 1;
+  }
   if (argc > 1 && std::string_view(argv[1]) == "--click-report") {
     kClickMax = kClickMaxJump = 1e300;
     g_report = true;
@@ -5117,7 +5463,9 @@ int main(int argc, char** argv) {
                         "tapeKinkUnbounded", "tapeNoBrake", "tapeNoTargetBrake", "fbClampUnsigned", "fbFrozenOutgoing", "fadeLinear",
                         "modAccelUnbounded", "modFloorClampsBoth", "modNoFloorBrake", "modRideKink", "modBoundKeepsSlope", "fbClampStale",
                         "movingHeadStopsDead", "followHandoverStopsDead", "followCapDropsLengthening", "followCapDropsShortening",
-                        "followKeepsStaleSpeed", "keyFadeChains", "tempoTickRelatches", "keyedRowSwapped", "stateDropsInactiveKey", "stateTrimsValue"}) {
+                        "followKeepsStaleSpeed", "keyFadeChains", "tempoTickRelatches", "keyedRowSwapped", "stateDropsInactiveKey", "stateTrimsValue",
+                        "paramNoLaw", "paramNoName", "normRoundTripOff", "logLawLinear", "stepFloors", "shapeStepLawLin", "shapeLogMinZero",
+                        "shapeIoRange", "shapeEmptyRange", "shapeStepFraction", "hideWrongCondition", "hideTooWide"}) {
     bool guarded = false;
     for (const auto& c : kChecks)
       for (const char* p : c.plants) guarded = guarded || std::string_view(p) == n;

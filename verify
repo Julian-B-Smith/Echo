@@ -305,6 +305,29 @@ core_gate() {
       fi
     fi
   else echo "fp-contract: OK — pragma holds ($href); without it the render differs ($hnop)"; fi
+  # echo/params.h's own pragma (T-022): the normalised laws, called out of line by
+  # `echo_presets --norm` (the symbols are echo::toNorm / echo::fromNorm; nothing else of
+  # params.h is arithmetic). Fused ops inside them must be 0 with the pragma and > 0
+  # without, where the ISA fuses at all.
+  if command -v objdump >/dev/null 2>&1 || command -v otool >/dev/null 2>&1; then
+    local qp qn
+    fused_params() {  # $1 binary: fused-op count inside echo::toNorm / echo::fromNorm
+      local d
+      if command -v objdump >/dev/null 2>&1; then d="$(objdump -d "$1" 2>/dev/null)"; else d="$(otool -tv "$1" 2>/dev/null)"; fi
+      printf '%s\n' "$d" | awk '
+        /^[0-9a-f]+ <.*>:$/ || /^[_A-Za-z].*:$/ {fn=$0}
+        tolower($0) ~ /vfmadd|vfmsub|vfnmadd|fmadd|fmsub|fmla/ && fn ~ /4echo(8fromNorm|6toNorm)E/ {n++}
+        END {print n+0}'
+    }
+    qp="$(fused_params "$b/echo_presets_fpc")"; qn="$(fused_params "$b/echo_presets_nopragma")"
+    if [ "$qp" -gt 0 ]; then
+      echo "verify: core — fp-contract: echo::toNorm/fromNorm hold $qp fused op(s) with params.h's pragma: the pragma does not hold" >&2; ok=1
+    elif [ "$qn" -gt 0 ]; then
+      echo "fp-contract (params.h): OK — echo::toNorm/fromNorm hold 0 fused ops with the pragma, $qn without"
+    else
+      echo "fp-contract (params.h): NOT SEEN here — no fused op in echo::toNorm/fromNorm even without the pragma (this ISA/compiler did not contract them)"
+    fi
+  fi
   local cxx probe; cxx="$(command -v c++ || command -v g++ || command -v clang++)"
   "$cxx" -std=c++20 -fsyntax-only -I core/include -I core/third_party/foundations/include core/tests/guard_probe.cpp >/dev/null 2>&1 \
     || { echo "verify: core — the guard probe does not compile clean" >&2; ok=1; }
