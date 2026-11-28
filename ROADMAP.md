@@ -646,15 +646,30 @@ filings need the human's go-ahead each time.
 - **Out of scope:** horde's presets lab and its library size (B395/B409).
 
 ### T-022 — M3: The face and expanded view (bar row 16)
-- **Status:** open (Echo specifies, horde's workshop draws, D-028).
-- **Scope:** `docs/face.md`: which keys sit on the face and which in the
-  expanded view, their grouping and order, a keyboard order; the ADR-203 check that every
-  key has a display name and a normalised law that maps [0, 1] onto its range and back
-  (plant: a key with no law). horde's FX screens workshop draws the house-style UI from it
+- **Status:** open (Echo specifies, horde's workshop draws, D-028). Part 1 of 2026-10-29 sits on branch `m3-b4-face`
+  (`ca60f4a`, never merged); D-053 ports it.
+- **Scope:** the ADR-203 laws (`core/include/echo/params.h` `toNorm` / `fromNorm`), their check in the core suite and the
+  `./verify` fused-op probe (D-053 ruling 1); `docs/face.md`: which keys sit on the face and which in the expanded view, their
+  grouping and order, a keyboard order; the GUI-21 hide conditions as data in `spec/params.json` (D-052, D-053 ruling 4);
+  `tools/check_manifest.py`'s face and hide-condition checks. horde's FX screens workshop draws the house-style UI from it
   (B336/B531), and the GUI review is horde's.
-- **Acceptance criteria:** the face spec exists and is complete for all 29 keys, with the row of D-050, Time's three modes and
-  the dot and triplet toggles; the law check is in `./verify`; the human or horde's workshop accepts the face.
-- **Out of scope:** Echo's own screen (M4, D-027).
+- **Acceptance criteria (amended by D-053):**
+  1. **The laws.** Every key has a display name and a normalised law that maps [0, 1] onto its range and back, under D-053
+     ruling 1 (lin, log, io, step v = index / (n − 1); ends exact; clamped; NaN reads as the default). The core suite checks
+     the round trip and an interior point of each law's formula, with must-fail plants (a key with no law, a key with no name,
+     a law that does not round-trip, a law with the wrong shape). `./verify` proves `echo::toNorm` / `echo::fromNorm` hold no
+     fused multiply-add.
+  2. **The face spec.** `docs/face.md` covers all 29 keys, each once: the face of D-053 ruling 3 (Time Mode, the keyed Time
+     with its three modes and the dot and triplet gestures in Sync, Feedback, Mix, Type, and Clear), the expanded view's groups
+     and order, and a keyboard order. `tools/check_manifest.py` checks it against `spec/params.json`, each refusal with its
+     own plant.
+  3. **The hide conditions.** Each key that can't act in some state carries its condition in `spec/params.json`, on stepped
+     keys' labels only, mirrored in `docs/face.md`. `check_manifest.py` validates the form, each refusal with its own plant. The
+     suite proves each condition: with it false, moving the key leaves a render bit-identical, and a planted wrong condition (one
+     that hides a key that acts) goes red. `module_version` does not move.
+  4. `./verify fast` green.
+  5. The human or horde's workshop accepts the face (open after the PR).
+- **Out of scope:** Echo's own screen (M4, D-027, D-052); the toggles as keys (D-050 A5 ruling 5).
 
 ### T-023 — M3: Listening renders and the human's sign-off (bar row 20)
 - **Status:** open (T-021, T-040, T-041 and T-042 are done).
