@@ -1162,6 +1162,7 @@ class Echo {
     if (h.fade && plant::retargetMidFade && std::fabs(T - h.dB) >= 0.5) h.dB = T;
     if (h.fade) {
       outgoingSlew(k);
+      if (plant::fadeReadsXfadeLive) h.fn = fadeLength(h.mode == kJump ? kJump : kCrossfade);  // the plant: the length is read every sample, not when the fade starts
       if (plant::deferralBroken) h.fn = std::min(h.fn, fadeLength(static_cast<int>(p_[kChange]) == 2 ? kJump : kCrossfade));
       if (++h.fi < h.fn) { finishStep(k, D0, false); return; }
       h.fade = false;  // the fade has sounded its last (weight-1) sample

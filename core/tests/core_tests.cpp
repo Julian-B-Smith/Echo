@@ -3549,8 +3549,9 @@ struct InFlightCase {
   double finishedAt;  // when the move has finished; < 0 = measure the landing
   double target;      // head 0's target delay in samples, for the landing
   double leakAt;      // the test-side plant moves the key here instead (inside the window)
-  std::function<HideScript(double moveAt, bool moved)> build;
+  std::function<HideScript(double moveAt, bool moved, double value)> build;  // `value` is the glide the hidden key is moved to (glide cases only)
   double (*bpm)(long);
+  int law = -1;  // glide cases: 0 tape, 1 exponential (the after half then moves Glide both faster and slower)
 };
 
 // Seconds at which head 0 has landed: the run is watched, after `fromS`, until no fade runs and head 0 is within 1e-9 samples of `target`
@@ -3591,22 +3592,22 @@ bool hideInFlight(Detail& d, bool report) {
   // glide 0.3 s, the key made hidden at 0.2 s (Sec: time.change -> crossfade; Sync: time.tempoMode -> follow), time.glide moved.
   for (int law : {0, 1}) {
     const std::string lawName = law == 0 ? "tape" : "exponential";
-    cases.push_back({law == 0 ? "glide, sec, tape slide" : "glide, sec, exponential slide", 1.5, -1, 43200.0, 0.30,
-                     [=](double at, bool moved) {
+    cases.push_back({law == 0 ? "glide, sec, tape law" : "glide, sec, exponential law", 1.5, -1, 43200.0, 0.30,
+                     [=](double at, bool moved, double v) {
                        return script({{kTimeMode, 0}, {kChange, 0}, {kLaw, static_cast<double>(law)}, {kTimeMs, 300}, {kGlide, 0.3}},
-                                     {{0.10, {kTimeMs, 900}}, {0.20, {kChange, 1}}}, moved, at, {kGlide, 0.5});
+                                     {{0.10, {kTimeMs, 900}}, {0.20, {kChange, 1}}}, moved, at, {kGlide, v});
                      },
-                     hideFlatBpm});
-    cases.push_back({law == 0 ? "glide, sync, tape tempo slide" : "glide, sync, exponential tempo slide", 1.5, -1, 28800.0, 0.30,
-                     [=](double at, bool moved) {
+                     hideFlatBpm, law});
+    cases.push_back({law == 0 ? "glide, sync, tape law" : "glide, sync, exponential law", 1.5, -1, 28800.0, 0.30,
+                     [=](double at, bool moved, double v) {
                        return script({{kTimeMode, 2}, {kTempoMode, 1}, {kChange, 1}, {kLaw, static_cast<double>(law)}, {kGlide, 0.3}},
-                                     {{0.20, {kTempoMode, 2}}}, moved, at, {kGlide, 2.0});
+                                     {{0.20, {kTempoMode, 2}}}, moved, at, {kGlide, v});
                      },
-                     hideStepBpm});
+                     hideStepBpm, law});
   }
   // Sec, crossfade 400 ms: a second target queued mid-fade, time.change -> jump (xfade hidden), time.xfadeMs moved before the queued fade starts.
   cases.push_back({"xfade, sec, queued fade", 0.30, 0.50, 0.0, 0.30,
-                   [=](double at, bool moved) {
+                   [=](double at, bool moved, double) {
                      return script({{kTimeMode, 0}, {kChange, 1}, {kTimeMs, 300}, {kXfadeMs, 400}},
                                    {{0.10, {kTimeMs, 900}}, {0.20, {kTimeMs, 600}}, {0.25, {kChange, 2}}}, moved, at, {kXfadeMs, 100});
                    },
@@ -3620,7 +3621,7 @@ bool hideInFlight(Detail& d, bool report) {
       const Pos p = pz;
       const char* nm = names.back().c_str();
       cases.push_back({nm, 0.205, 0.22, 0.0, 0.205,
-                       [=](double at, bool moved) {
+                       [=](double at, bool moved, double) {
                          return script({{kTimeMode, 0}, {kTimeMs, 100}, {p.on, 1}}, {{0.20, {p.on, 0}}}, moved, at, high ? HideSetting{p.lp, 1000} : HideSetting{p.hp, 1500});
                        },
                        hideFlatBpm});
@@ -3628,30 +3629,53 @@ bool hideInFlight(Detail& d, bool report) {
 
   std::string fails;  // every case is run, so under a plant the detail lists each one the plant reached
   for (const InFlightCase& c : cases) {
-    const double finishedAt = c.finishedAt >= 0 ? c.finishedAt : hideLanding(c.build(0, false), in, c.bpm, c.target, 0.25, 11.0);
+    const double finishedAt = c.finishedAt >= 0 ? c.finishedAt : hideLanding(c.build(0, false, 0), in, c.bpm, c.target, 0.25, 11.0);
     const double afterAt = plant::hideInFlightLeaks ? c.leakAt : (c.finishedAt >= 0 ? c.finishedAt + 0.10 : finishedAt + 0.10);
     const double seconds = std::max(afterAt, c.inAt) + 0.4;
     Vec x(in.begin(), in.begin() + S(seconds));
     long at = 0, inFirst = 0;
     char ch = 'L', inCh = 'L';
-    const Out base = hideRender(c.build(0, false), x, c.bpm);
-    const Out inMoved = hideRender(c.build(c.inAt, true), x, c.bpm);
+    const Out base = hideRender(c.build(0, false, 0), x, c.bpm);
+    const Out inMoved = hideRender(c.build(c.inAt, true, 0.5), x, c.bpm);
     if (hideSame(base, inMoved, &inFirst, &inCh)) {
       fails += std::string(c.name) + ": the hidden key moved in flight (at " + std::to_string(c.inAt) + " s) changes nothing: the scenario cannot see the in-flight window; ";
       continue;
     }
-    const Out afMoved = hideRender(c.build(afterAt, true), x, c.bpm);
-    if (!hideSame(base, afMoved, &at, &ch)) {
-      char b[420];
-      std::snprintf(b, sizeof b, "%s: the hidden key moved at %.3f s, %s its move finished (%.3f s), changes the render (first at sample %ld, channel %c: %.17g vs %.17g); ", c.name,
-                    afterAt, afterAt >= finishedAt ? "after" : "BEFORE", finishedAt, at, ch, (ch == 'L' ? base.L : base.R)[static_cast<std::size_t>(at)],
-                    (ch == 'L' ? afMoved.L : afMoved.R)[static_cast<std::size_t>(at)]);
-      fails += b;
-      continue;
+    // The after half. A glide case moves Glide faster (0.01 s) and slower (2 s) than the 0.3 s it ran at. What the engine does (D-053 A2): a head
+    // that has come to rest still reads time.glide, so under the EXPONENTIAL law a faster Glide moves it again, by under 1e-7 samples; a slower
+    // one moves nothing; the tape head, which stalls about 1e-6 samples short, ignores both. Every other case is bit-identical.
+    struct After { const char* what; double value; };
+    std::vector<After> afters = {{"", 0.0}};
+    if (c.law >= 0) afters = {{"faster (0.01 s)", 0.01}, {"slower (2 s)", 2.0}};
+    for (const After& a : afters) {
+      const bool expectDiff = c.law == 1 && a.value < 0.3;
+      const Out afMoved = hideRender(c.build(afterAt, true, a.value), x, c.bpm);
+      const bool same = hideSame(base, afMoved, &at, &ch);
+      double worst = 0.0;  // the largest output difference, both channels
+      for (std::size_t i = 0; i < base.L.size(); ++i) worst = std::max({worst, std::fabs(base.L[i] - afMoved.L[i]), std::fabs(base.R[i] - afMoved.R[i])});
+      const std::string label = std::string(c.name) + (a.what[0] ? ", Glide set " : "") + a.what;
+      char b[460];
+      if (!expectDiff && !same) {
+        std::snprintf(b, sizeof b, "%s: the hidden key moved at %.3f s, %s its move finished (%.3f s), changes the render (first at sample %ld, channel %c: %.17g vs %.17g); ", label.c_str(),
+                      afterAt, afterAt >= finishedAt ? "after" : "BEFORE", finishedAt, at, ch, (ch == 'L' ? base.L : base.R)[static_cast<std::size_t>(at)],
+                      (ch == 'L' ? afMoved.L : afMoved.R)[static_cast<std::size_t>(at)]);
+        fails += b;
+        continue;
+      }
+      if (expectDiff && (same || worst >= 1e-6)) {
+        std::snprintf(b, sizeof b, "%s: moved at %.3f s the render %s (the exponential head, at rest, should move by under 1e-7 samples: output change under 1e-6, here %.3g); ", label.c_str(), afterAt,
+                      same ? "is bit-identical" : "changes by more than that", worst);
+        fails += b;
+        continue;
+      }
+      if (report) {
+        char tail[80];
+        if (expectDiff) std::snprintf(tail, sizeof tail, "DIFFERS as expected, output by at most %.2e", worst);
+        else std::snprintf(tail, sizeof tail, "BIT-IDENTICAL as expected");
+        std::printf("  HIDE in flight: %-52s in flight (%.3f s) DIFFERS, first at sample %ld channel %c; after the move finished (%.3f s), at %.3f s: %s\n", label.c_str(), c.inAt, inFirst, inCh,
+                    finishedAt, afterAt, tail);
+      }
     }
-    if (report)
-      std::printf("  HIDE in flight: %-38s moved at %.3f s DIFFERS (first at sample %ld, channel %c); the move finished at %.3f s, moved at %.3f s BIT-IDENTICAL\n", c.name, c.inAt, inFirst,
-                  inCh, finishedAt, afterAt);
   }
   d = fails;
   return fails.empty();
@@ -5337,7 +5361,7 @@ const std::vector<Check> kChecks = {
     {"GUI-21: a key the face hides cannot act (bit-identical renders with it moved, in every state its condition is false); a key it draws does (the same scenario differs, in every state its condition is true)",
      hideConditions, {"hideWrongCondition", "hideTooWide"}},
     {"GUI-21 in flight: a hidden key still acts in a move already under way (a repitch or tempo glide reads time.glide live, a queued fade reads time.xfadeMs when it starts, a filter's cuts act through its 20 ms off-blend); the same key moved after that move has finished is bit-identical",
-     hideInFlightWindow, {"hideInFlightLeaks", "landedHeadReadsGlide"}},
+     hideInFlightWindow, {"hideInFlightLeaks", "landedHeadReadsGlide", "fadeReadsXfadeLive"}},
 };
 
 #ifdef ECHO_PLANTS
@@ -5402,7 +5426,7 @@ bool* plantFlag(std::string_view n) {
       {"paramNoLaw", &paramNoLaw}, {"paramNoName", &paramNoName}, {"normRoundTripOff", &normRoundTripOff},
       {"logLawLinear", &logLawLinear}, {"stepFloors", &stepFloors}, {"shapeStepLawLin", &shapeStepLawLin}, {"shapeLogMinZero", &shapeLogMinZero},
       {"shapeIoRange", &shapeIoRange}, {"shapeEmptyRange", &shapeEmptyRange}, {"shapeStepFraction", &shapeStepFraction},
-      {"hideWrongCondition", &hideWrongCondition}, {"hideTooWide", &hideTooWide}, {"hideInFlightLeaks", &hideInFlightLeaks}, {"landedHeadReadsGlide", &landedHeadReadsGlide},
+      {"hideWrongCondition", &hideWrongCondition}, {"hideTooWide", &hideTooWide}, {"hideInFlightLeaks", &hideInFlightLeaks}, {"fadeReadsXfadeLive", &fadeReadsXfadeLive}, {"landedHeadReadsGlide", &landedHeadReadsGlide},
   };
   for (const auto& p : table)
     if (n == p.n) return p.f;
@@ -5611,7 +5635,7 @@ int main(int argc, char** argv) {
                         "movingHeadStopsDead", "followHandoverStopsDead", "followCapDropsLengthening", "followCapDropsShortening",
                         "followKeepsStaleSpeed", "keyFadeChains", "tempoTickRelatches", "keyedRowSwapped", "stateDropsInactiveKey", "stateTrimsValue",
                         "paramNoLaw", "paramNoName", "normRoundTripOff", "logLawLinear", "stepFloors", "shapeStepLawLin", "shapeLogMinZero",
-                        "shapeIoRange", "shapeEmptyRange", "shapeStepFraction", "hideWrongCondition", "hideTooWide", "hideInFlightLeaks", "landedHeadReadsGlide"}) {
+                        "shapeIoRange", "shapeEmptyRange", "shapeStepFraction", "hideWrongCondition", "hideTooWide", "hideInFlightLeaks", "landedHeadReadsGlide", "fadeReadsXfadeLive"}) {
     bool guarded = false;
     for (const auto& c : kChecks)
       for (const char* p : c.plants) guarded = guarded || std::string_view(p) == n;

@@ -241,6 +241,7 @@ ECHO_PLANT(hideWrongCondition)   // TEST-SIDE: the C++ mirror of the hide condit
 ECHO_PLANT(hideTooWide)          // TEST-SIDE: the mirror draws filt.in.hpHz in every state of the input filter: a key drawn where it cannot act (the positive control fails alone, no hidden state remains to fail first)
 ECHO_PLANT(hideInFlightLeaks)    // TEST-SIDE: the in-flight check's "after" half moves the hidden key while the slide, fade or blend is still in flight, as an engine that read it after landing would
 ECHO_PLANT(landedHeadReadsGlide) // a head that has arrived (within 1e-6 samples of its target) is held at the target plus 1e-9 samples per unit of time.glide above 0.3 s: the glide key still acts after the move has finished
+ECHO_PLANT(fadeReadsXfadeLive)   // a running time fade recomputes its length from time.xfadeMs every sample, not once when it starts: a hidden Crossfade moved during a fade still changes it
 }  // namespace echo::plant
 
 #undef ECHO_PLANT
