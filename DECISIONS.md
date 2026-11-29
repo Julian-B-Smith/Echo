@@ -1651,3 +1651,20 @@ polls):
 
 The protected edits are authorised: `./verify` (ruling 1), `spec/params.json`, SPEC (the hide conditions, §9 and §16.4 as
 needed), the lab's mirror if `lab_smoke` compares the new field, and nothing else.
+
+**D-053 A1 — Hidden means a new move ignores the key; the probe is tightened (2026-11-28, the human, by poll; PROVISIONAL
+pending a demonstration).** T-022's critic (opus, H1) found that the conditions hold in a settled state only: a move already
+under way finishes with a hidden key's value. A repitch or tempo glide in flight reads `time.glide` live (SPEC §3.6, `engine.h`
+`stepHead`); a queued fade reads `time.xfadeMs` when it starts (§3.5); a filter's cuts act through its 20 ms off-blend (§6). The
+human asked what "hide" and the repitch keys mean here, then ruled:
+1. **Keep the conditions; document the in-flight window.** A key is hidden when no move that STARTS in that state is affected by
+   it. SPEC §9 and `docs/face.md` state the three in-flight exceptions. The suite proves them both ways: in flight the hidden key
+   acts, and the same move made after the slide, fade or blend has finished leaves the render bit-identical. Nothing in the
+   sound changes. Rejected: always drawing Glide, Repitch Law and Crossfade; latching them per move (a change to the sound and to
+   §3.6's gated behaviour). **Provisional:** the human asked for a demonstration to rule by feel, and may revisit this after it.
+2. **The `./verify` params probe is tightened** (critic M2, within D-053 ruling 1's authorisation): when no fused op is seen
+   even without the pragma, it fails if this compiler fuses a bare a*b+c (the engine probe's own vacuity test), and it fails
+   rather than skips when no disassembler is found.
+3. **A derivation recorded (critic L6):** the engine widened the lead's reading of `time.xfadeMs` to `time.change` ∈ {repitch,
+   crossfade} or `time.mode` ∈ {sync}, because a repitch move past the 3 s fallback crossfades and every Sync tempo policy can
+   hand a move to a fade (§3.6, §3.8).
