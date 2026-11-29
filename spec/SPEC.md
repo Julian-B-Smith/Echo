@@ -40,6 +40,7 @@ Time, Feedback, Mix and Type (`route.mode`) (§16.4). The other keys' ranges, de
 **Amended 2026-11-24 by D-051** (§11, §16.2, T-043: the state budget is 4 KiB per corner, as horde's ADR-401 ruled; the refusal stays first).
 **Amended 2026-11-24 by D-050 A5** (§3.1, §9, §16.2, §16.4, T-045: `time.div` is horde's RC-7.4 table, shortest first, with no aliases, and its bar rows are four quarter notes
 until horde delivers the meter; the Time entry of the fixed row follows `time.mode`, in two DAW lanes; Type's display names; nine flip keys declare §12.7 `switch` objects; a state line's value is the rest of the line).
+**Amended 2026-11-28 by D-053** (§9, §16.4, T-022: the GUI-21 hide conditions as data; the face).
 
 **What this is.** The behaviour Echo must have, stated so the C++ core (M1–M3) can be built and tested against it.
 The machine-readable half is [`params.json`](params.json): every key, unit, range, default, morph class, rate
@@ -496,6 +497,23 @@ a normalised law (ADR-203): `lin`, `log` (geometric between min and max), `io` (
 | `mod.spread` | Mod Spread | % | 0 … 100 | 0 | continuous | lin | 250 ms ramp (§7) |
 | `mod.seed` | Mod Seed | integer | 0 … 65535 | 1 | flip | step | seeded jump (§7) |
 
+**Hide conditions (GUI-21; D-053 ruling 4).** A key that cannot act in some state carries `shownWhen` in `params.json`: a list of alternatives, each an
+object naming stepped keys and the labels under which it holds; the face draws the key when any alternative holds, an alternative holds when all its
+entries hold, and a key without the field is always drawn. A condition names stepped keys' labels only, never a continuous value. Thirteen keys carry one
+(`time.ms`, `time.div`, `time.tempoMode`, `time.law`, `time.glide`, `time.xfadeMs`, the six filter cuts, `mod.seed`); `time.ms` and `time.div` carry the
+partition of `time.mode` that the keyed fixed row (§16.4) carries. The core suite proves each against the engine: with it false, moving the key leaves a
+render bit-identical; with it true, moving the key changes the render. `time.xfadeMs` is drawn under repitch too, since a repitch move past the 3 s fallback
+(§3.6) crossfades by it, and in every sync tempo mode (§3.8). The face (`docs/face.md`) states each condition in words, and `check_manifest.py` holds it equal.
+**Hidden means a new move ignores the key** (D-053 A1, A2): a key is hidden when no move that STARTS in that state is affected by it. Three moves already under
+way still finish with a hidden key's value, each until a stated end. A repitch or tempo-owned glide in flight reads `time.glide` live (§3.6, §3.8; `time.law` is
+latched per move and does not act) until the head comes to a stop. The head usually stops a little short of its target, after some 25 - 30 glide time
+constants (tape about 1e-6 samples short, exponential about 1e-8; some 8 s at the default 0.3 s, up to about 2.5 minutes at 5 s). The law still reads `time.glide`
+once stopped (the engine's own rest, §10, lands every head exactly and ends the window). Under the exponential law a hidden Glide set faster later moves the head again, by under 1e-7 samples, at any time, which no one can hear. Set slower, it
+changes nothing. The tape head ignores both. A queued fade reads `time.xfadeMs` when it STARTS, not when its move arrived (§3.5), so that window ends when the fade
+starts. A filter's cuts act through its 20 ms off-blend (§6). The suite measures both sides of each, on both repitch laws and in Sec and Sync: moved in flight, the
+render differs; moved after the move has finished (a measured rest, the fade's start, the blend's end), it is bit-identical, except the exponential head with Glide
+set faster, which differs by under 1e-6 in the output.
+
 **Switch declarations, in A11's vocabulary as amended** (§12.1: an equal-gain crossfade of a stated length, or
 `gate`; §12.2: a seeded jump — the state that starts running is seeded from the value being applied, so the value
 does not step and only its slope changes; it needs a reported click reading and a planted unseeded-jump control).
@@ -732,6 +750,7 @@ entry has no plain `key`; at most one entry is keyed and its map names at most t
   carries `time.ms`, and the slot's second id (horde's proposed `FX<n> Fixed Alt`) always carries `time.div`, in every mode, on its step
   law (v = index / 21). A lane never changes meaning across a mode flip. The cost, as horde states it: in `sync` the Fixed 1 lane writes `time.ms`,
   which Echo stores and does not read, and in `sec` and `hz` the second lane writes `time.div` the same way.
+- **The face hides what cannot act (GUI-21).** A key whose hide condition is false is not drawn; the conditions are `shownWhen` in `params.json` (§9), proved against the engine, and `docs/face.md` places every key (D-053).
 - **Morph is per key:** `time.mode` flips at its threshold, `time.ms` blends, `time.div` flips (RS-4.3).
 - **Type is `route.mode`, a stepped key drawn by horde as three buttons** (its widget rule, ADR-319 item 5). Its display names are
   **Standard, Ping-Pong, Mid/Side** (`params.json` `display`, parallel to the labels); the saved labels stay `standard`, `pingpong`,

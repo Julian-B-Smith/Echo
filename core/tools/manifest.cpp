@@ -5,6 +5,7 @@
 
 #include "echo/params.h"
 #include "fixed_row.h"  // core/tests: the fixed row is not part of what horde links
+#include "shown_when.h"  // core/tests: nor are the hide conditions
 
 int main(int argc, char** argv) {
   // --actions: the C++ action keys (params.h kActionKeys), for check_manifest.py.
@@ -41,6 +42,40 @@ int main(int argc, char** argv) {
         std::printf("}}");
       }
       std::printf("}");
+    }
+    std::printf("]\n");
+    return 0;
+  }
+  // --shown: the C++ hide conditions (core/tests/shown_when.h) in params.json's shape, for check_manifest.py (T-022):
+  // each conditional key with its `shownWhen` list, a label set spelled out by name in the key's own label order.
+  if (argc > 1 && std::string_view(argv[1]) == "--shown") {
+    auto q = [](std::string_view v) { std::printf("\"%.*s\"", static_cast<int>(v.size()), v.data()); };
+    std::printf("[");
+    for (std::size_t i = 0; i < echo::hide::kShownWhen.size(); ++i) {
+      const auto& c = echo::hide::kShownWhen[i];
+      std::printf("%s{\"key\":", i ? "," : "");
+      q(echo::kParams[static_cast<std::size_t>(c.key)].key);
+      std::printf(",\"shownWhen\":[");
+      for (int a = 0; a < c.n; ++a) {
+        std::printf("%s{", a ? "," : "");
+        for (int e = 0; e < c.any[static_cast<std::size_t>(a)].n; ++e) {
+          const auto& en = c.any[static_cast<std::size_t>(a)].all[static_cast<std::size_t>(e)];
+          const auto& ls = echo::kParams[static_cast<std::size_t>(en.key)].labels;
+          std::printf("%s", e ? "," : "");
+          q(echo::kParams[static_cast<std::size_t>(en.key)].key);
+          std::printf(":[");
+          bool first = true;
+          for (std::size_t j = 0; j < ls.size(); ++j)
+            if ((en.labels >> j) & 1u) {
+              std::printf("%s", first ? "" : ",");
+              q(ls[j]);
+              first = false;
+            }
+          std::printf("]");
+        }
+        std::printf("}");
+      }
+      std::printf("]}");
     }
     std::printf("]\n");
     return 0;

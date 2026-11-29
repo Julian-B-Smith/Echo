@@ -1619,3 +1619,62 @@ then took every recommended option in one poll:
 
 Not changed: D-027's screen gate (the human's sign-off on Echo's design, plus the checkable rows) and its timing (M3 keeps
 priority until 2026-12-11). The design itself has no deadline.
+
+## D-053 — T-022: the laws as ruled on 2026-10-28, a face of six keys, hide conditions as data (2026-11-28, the human, by poll)
+
+T-022's first half (branch `m3-b4-face`, `ca60f4a`, 2026-10-29) built the ADR-203 laws under five rulings the human made by poll
+on 2026-10-28. Those rulings were never recorded: the branch was held when the fixed row was re-opened (D-048), and it was never
+merged. The face spec on it names keys that no longer exist (`time.sync`; Tone and Mod Depth in the row). The human ruled on
+2026-11-28 by one poll, taking every recommended option (so each deserves a second look at T-022's gate, as D-028 says of such
+polls):
+
+1. **The 2026-10-28 rulings, recorded now, stand:**
+   - Four laws, by each key's `law`: `lin` (x = min + (max − min)·v), `log` (x = min·(max/min)^v, every log key has min > 0),
+     `io` (dB = 48·(v − ½), so v = ½ is exactly 0 dB), and `step` (**v = index / (n − 1)**, back by rounding; both ends exact).
+   - Out of range clamps to the ends. A NaN in either direction reads as the key's **default**.
+   - **`./verify` is edited** to prove the laws hold no fused multiply-add: its fused-op scan gains a class for `echo::toNorm` and
+     `echo::fromNorm`, 0 with the header's pragma and more than 0 without (T-022's critic M1, 2026-10-28).
+2. **Port, don't rebuild.** The October law work (the laws in `params.h`, `paramLaws` and its plants, the bench on the shared
+   laws, `echo_presets --norm`, and the `./verify` edit) is ported onto today's 29 keys. Its face spec and face check are
+   rewritten for today's keys. Rejected: porting without the `./verify` edit (the no-FMA claim unproven); rebuilding from scratch.
+3. **The face is six keys and Clear:** Time Mode (Sec, Hz, Sync); **Time**, one knob that is `time.ms` in Sec and Hz (shown in
+   Hz in Hz mode) and `time.div` in Sync, with the dot and triplet gestures in Sync only (face gestures, no keys: D-050 ruling 4,
+   D-050 A5 ruling 5); Feedback; Mix; Type (Standard, Ping-Pong, Mid/Side); and the Clear button. Every other key is in the
+   expanded view. Rejected: Tone and Mod Depth on the face as well.
+4. **The GUI-21 hide conditions are data in `spec/params.json`** (D-052 promised them with T-022): a condition on each key that
+   can't act in some state, on a stepped key's labels only, never on a continuous value (Mod Rate stays drawn while Mod Depth
+   is 0). Derived from SPEC; validated by `tools/check_manifest.py` with plants; **proven by the engine** (with the condition
+   false, moving the key leaves a render bit-identical); mirrored in `docs/face.md`. `module_version` does not move: the lock
+   hashes key identity only. Rejected: prose in `docs/face.md` until horde answers the data-form question; leaving them out.
+5. **T-022's acceptance criteria are amended to match** (ROADMAP). The human's or horde's workshop's acceptance of the face stays
+   the last criterion, so T-022 closes only after it.
+
+The protected edits are authorised: `./verify` (ruling 1), `spec/params.json`, SPEC (the hide conditions, §9 and §16.4 as
+needed), the lab's mirror if `lab_smoke` compares the new field, and nothing else.
+
+**D-053 A1 — Hidden means a new move ignores the key; the probe is tightened (2026-11-28, the human, by poll; PROVISIONAL
+pending a demonstration).** T-022's critic (opus, H1) found that the conditions hold in a settled state only: a move already
+under way finishes with a hidden key's value. A repitch or tempo glide in flight reads `time.glide` live (SPEC §3.6, `engine.h`
+`stepHead`); a queued fade reads `time.xfadeMs` when it starts (§3.5); a filter's cuts act through its 20 ms off-blend (§6). The
+human asked what "hide" and the repitch keys mean here, then ruled:
+1. **Keep the conditions; document the in-flight window.** A key is hidden when no move that STARTS in that state is affected by
+   it. SPEC §9 and `docs/face.md` state the three in-flight exceptions. The suite proves them both ways: in flight the hidden key
+   acts, and the same move made after the slide, fade or blend has finished leaves the render bit-identical. Nothing in the
+   sound changes. Rejected: always drawing Glide, Repitch Law and Crossfade; latching them per move (a change to the sound and to
+   §3.6's gated behaviour). **Provisional:** the human asked for a demonstration to rule by feel, and may revisit this after it.
+2. **The `./verify` params probe is tightened** (critic M2, within D-053 ruling 1's authorisation): when no fused op is seen
+   even without the pragma, it fails if this compiler fuses a bare a*b+c (the engine probe's own vacuity test), and it fails
+   rather than skips when no disassembler is found.
+3. **A derivation recorded (critic L6):** the engine widened the lead's reading of `time.xfadeMs` to `time.change` ∈ {repitch,
+   crossfade} or `time.mode` ∈ {sync}, because a repitch move past the 3 s fallback crossfades and every Sync tempo policy can
+   hand a move to a fade (§3.6, §3.8).
+
+**D-053 A2 — A stalled glide is stated, not fixed (2026-11-29, the human, by poll).** T-022's critic (final check of round 3,
+H1) measured that a glide does not always land: under the exponential law the step V falls below half an ulp of D and the head
+stalls about 1e-8 samples short of its target (5.23e-8 in Sec, 2.62e-8 in Sync at glide 0.3), so the snap at `engine.h` never
+fires and the law still reads `time.glide`. A hidden Glide later set FASTER moves the head again, by under 1e-7 samples, at any
+time; set slower, it moves nothing. The tape head also stalls (6.97e-7 short) but a faster Glide does not restart it. Inaudible.
+**Ruled: no engine change.** SPEC §9 and `docs/face.md` state what the engine does, law by law, in place of "until the head
+lands within 1e-9 samples"; the suite's after half moves Glide both faster and slower and asserts exactly that (exponential and
+faster: differs; every other case: bit-identical). Rejected: landing a stalled head in the engine (a change to render bits,
+before goldens, and another critic round). D-053 A1's "nothing in the sound changes" holds.

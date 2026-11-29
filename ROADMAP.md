@@ -22,7 +22,7 @@ with HIGH findings the author's own suite had passed.
   (D-037 – D-040), T-016 on its own PR (D-041): **batch 2 done**. Batch 3's four items done
   2026-10-28 (D-042 – D-045): T-017 on PR #24 (2975c34), T-018 on PR #25 (1a78af5), T-019 on
   PR #26 (2966256), T-020 on PR #27 (985c1d1); the T-021 bank draft B3 also plans is not
-  started (the bank holds the init only). Batch 4 (T-021 finished, T-022, T-023) next; D-048 (2026-10-29) adds T-038 and T-039 ahead of T-022's face; D-049 adds T-040, T-041 and T-042 before T-023 (all three done); D-050 (2026-11-03) removes macros and `time.scale`: T-039 rewritten, T-044 and T-045 added (T-039, T-044 and T-046 done; T-046 added by D-050 A3, widened by A4). T-043 done 2026-11-24 (D-051: the state budget is 4 KiB, horde ADR-401); T-045 done 2026-11-24 (D-050 A5: the keyed Time row, two DAW lanes, `time.div` on RC-7.4, §12.7 switch objects; `echo-005` open). D-052 (2026-11-27): the sonar scope is Echo's glass (horde ADR-409); the first answer on `fx-glass` is filed. **M4 (the IR
+  started (the bank holds the init only). Batch 4 (T-021 finished, T-022, T-023) next; D-048 (2026-10-29) adds T-038 and T-039 ahead of T-022's face; D-049 adds T-040, T-041 and T-042 before T-023 (all three done); D-050 (2026-11-03) removes macros and `time.scale`: T-039 rewritten, T-044 and T-045 added (T-039, T-044 and T-046 done; T-046 added by D-050 A3, widened by A4). T-043 done 2026-11-24 (D-051: the state budget is 4 KiB, horde ADR-401); T-045 done 2026-11-24 (D-050 A5: the keyed Time row, two DAW lanes, `time.div` on RC-7.4, §12.7 switch objects; `echo-005` open). D-052 (2026-11-27): the sonar scope is Echo's glass (horde ADR-409); the first answer on `fx-glass` is filed. T-022's criteria 1 – 4 met 2026-11-29 (D-053: the laws, `docs/face.md`, the hide conditions as data); its acceptance is open. **M4 (the IR
   display and Echo's screen) is under way beside it** (D-027, D-030): T-030 – T-032 done (PR #15,
   PR #16); T-033 open (T-014 is on main, PR #20); T-036 (gate 4's flicker) done 2026-10-28 (D-046).
 - **Oracle:** `./verify fast` = kit integrity, leak gate, private-name gate,
@@ -646,15 +646,31 @@ filings need the human's go-ahead each time.
 - **Out of scope:** horde's presets lab and its library size (B395/B409).
 
 ### T-022 — M3: The face and expanded view (bar row 16)
-- **Status:** open (Echo specifies, horde's workshop draws, D-028).
-- **Scope:** `docs/face.md`: which keys sit on the face and which in the
-  expanded view, their grouping and order, a keyboard order; the ADR-203 check that every
-  key has a display name and a normalised law that maps [0, 1] onto its range and back
-  (plant: a key with no law). horde's FX screens workshop draws the house-style UI from it
+- **Status:** open: criteria 1 – 4 met on branch `m3-t022-face` (2026-11-29; D-053, A1, A2; critic SHIP after four rounds);
+  criterion 5, the face's acceptance, waits on the human or horde's workshop. D-053 A1 is provisional until the human has heard the
+  demonstration. (Part 1 of 2026-10-29, `ca60f4a` on `m3-b4-face`, is ported and superseded.)
+- **Scope:** the ADR-203 laws (`core/include/echo/params.h` `toNorm` / `fromNorm`), their check in the core suite and the
+  `./verify` fused-op probe (D-053 ruling 1); `docs/face.md`: which keys sit on the face and which in the expanded view, their
+  grouping and order, a keyboard order; the GUI-21 hide conditions as data in `spec/params.json` (D-052, D-053 ruling 4);
+  `tools/check_manifest.py`'s face and hide-condition checks. horde's FX screens workshop draws the house-style UI from it
   (B336/B531), and the GUI review is horde's.
-- **Acceptance criteria:** the face spec exists and is complete for all 29 keys, with the row of D-050, Time's three modes and
-  the dot and triplet toggles; the law check is in `./verify`; the human or horde's workshop accepts the face.
-- **Out of scope:** Echo's own screen (M4, D-027).
+- **Acceptance criteria (amended by D-053):**
+  1. **The laws.** Every key has a display name and a normalised law that maps [0, 1] onto its range and back, under D-053
+     ruling 1 (lin, log, io, step v = index / (n − 1); ends exact; clamped; NaN reads as the default). The core suite checks
+     the round trip and an interior point of each law's formula, with must-fail plants (a key with no law, a key with no name,
+     a law that does not round-trip, a law with the wrong shape). `./verify` proves `echo::toNorm` / `echo::fromNorm` hold no
+     fused multiply-add.
+  2. **The face spec.** `docs/face.md` covers all 29 keys, each once: the face of D-053 ruling 3 (Time Mode, the keyed Time
+     with its three modes and the dot and triplet gestures in Sync, Feedback, Mix, Type, and Clear), the expanded view's groups
+     and order, and a keyboard order. `tools/check_manifest.py` checks it against `spec/params.json`, each refusal with its
+     own plant.
+  3. **The hide conditions.** Each key that can't act in some state carries its condition in `spec/params.json`, on stepped
+     keys' labels only, mirrored in `docs/face.md`. `check_manifest.py` validates the form, each refusal with its own plant. The
+     suite proves each condition: with it false, moving the key leaves a render bit-identical, and a planted wrong condition (one
+     that hides a key that acts) goes red. `module_version` does not move.
+  4. `./verify fast` green.
+  5. The human or horde's workshop accepts the face (open after the PR).
+- **Out of scope:** Echo's own screen (M4, D-027, D-052); the toggles as keys (D-050 A5 ruling 5).
 
 ### T-023 — M3: Listening renders and the human's sign-off (bar row 20)
 - **Status:** open (T-021, T-040, T-041 and T-042 are done).

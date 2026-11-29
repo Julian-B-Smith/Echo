@@ -226,6 +226,22 @@ ECHO_PLANT(tempoTickRelatches)      // a tempo tick under a key's move in flight
 ECHO_PLANT(keyedRowSwapped)         // the keyed Time entry's map is read back to front: sync names time.ms and sec names time.div (a lane written to the wrong key)
 ECHO_PLANT(stateDropsInactiveKey)   // the saved state keeps only the ACTIVE time key: time.div is written as its default outside sync, time.ms in sync (a Time lane's other key is lost across a mode flip; A12's round trip, not the row's map, sees it)
 ECHO_PLANT(stateTrimsValue)         // the state parser trims spaces around a value before reading it (RC-7.4's names hold spaces, so a value is the rest of the line: a stray space must still be refused)
+// ---- M3 (T-022: the normalised laws, ADR-203, D-053) ----
+ECHO_PLANT(paramNoLaw)           // time.xfadeMs's law reads as empty: a key with no normalised law (read at params.h lawOf)
+ECHO_PLANT(paramNoName)          // filt.out.lpHz's display name reads as empty (read at params.h nameOf)
+ECHO_PLANT(normRoundTripOff)     // fromNorm's log law nudges its exponent by a cubic that vanishes at 0, 1/2 and 1: the ends and the 1/2 formula point hold, toNorm(fromNorm(v)) != v elsewhere
+ECHO_PLANT(logLawLinear)         // the log law is computed as lin in BOTH directions: the round trip still passes, only the interior formula point sees it
+ECHO_PLANT(stepFloors)           // a stepped key's fromNorm floors (+1e-9) instead of rounding
+ECHO_PLANT(shapeStepLawLin)      // TEST-SIDE: a stepped key (time.mode) in a tampered copy of the table has law lin
+ECHO_PLANT(shapeLogMinZero)      // TEST-SIDE: a log key (time.ms) has min 0
+ECHO_PLANT(shapeIoRange)         // TEST-SIDE: an io key (io.inGain) runs -12 ... 12 dB
+ECHO_PLANT(shapeEmptyRange)      // TEST-SIDE: a key (mix) has min == max
+ECHO_PLANT(shapeStepFraction)    // TEST-SIDE: a stepped key (time.div) has a fractional max
+ECHO_PLANT(hideWrongCondition)   // TEST-SIDE: the C++ mirror of the hide conditions draws filt.loop.lpHz only while the loop filter is OFF: it hides the key where it acts (shown_when.h)
+ECHO_PLANT(hideTooWide)          // TEST-SIDE: the mirror draws filt.in.hpHz in every state of the input filter: a key drawn where it cannot act (the positive control fails alone, no hidden state remains to fail first)
+ECHO_PLANT(hideInFlightLeaks)    // TEST-SIDE: the in-flight check's "after" half moves the hidden key while the slide, fade or blend is still in flight, as an engine that read it after landing would
+ECHO_PLANT(landedHeadReadsGlide) // a head that has arrived (within 1e-6 samples of its target) is held at the target plus 1e-9 samples per unit of time.glide above 0.3 s: the glide key still acts after the move has finished
+ECHO_PLANT(fadeReadsXfadeLive)   // a running time fade recomputes its length from time.xfadeMs every sample, not once when it starts: a hidden Crossfade moved during a fade still changes it
 }  // namespace echo::plant
 
 #undef ECHO_PLANT

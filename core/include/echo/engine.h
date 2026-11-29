@@ -1162,6 +1162,7 @@ class Echo {
     if (h.fade && plant::retargetMidFade && std::fabs(T - h.dB) >= 0.5) h.dB = T;
     if (h.fade) {
       outgoingSlew(k);
+      if (plant::fadeReadsXfadeLive) h.fn = fadeLength(h.mode == kJump ? kJump : kCrossfade);  // the plant: the length is read every sample, not when the fade starts
       if (plant::deferralBroken) h.fn = std::min(h.fn, fadeLength(static_cast<int>(p_[kChange]) == 2 ? kJump : kCrossfade));
       if (++h.fi < h.fn) { finishStep(k, D0, false); return; }
       h.fade = false;  // the fade has sounded its last (weight-1) sample
@@ -1227,7 +1228,7 @@ class Echo {
     }
     // ---- repitch: the law moves D toward T ------------------------------------
     const double gap = T - h.D;
-    if (gap == 0.0 && h.V == 0.0) { finishStep(k, D0, false); return; }
+    if (gap == 0.0 && h.V == 0.0 && !plant::landedHeadReadsGlide) { finishStep(k, D0, false); return; }
     if (!plant::noFallback && std::fabs(gap) / (gap < 0 ? up_ : dn_) > k::kFallbackS * sr_) {
       ++stats_[k].fallbacks;  // D-006's hybrid: a 12 s -> 10 ms move crossfades, never dives for 12 s
       startFade(k, T, kCrossfade);
@@ -1316,7 +1317,10 @@ class Echo {
       const double stop = std::sqrt(0.25 * a * a + 2.0 * a * dist) - 0.5 * a;
       h.V = std::max(h.V, -stop - modV_[k]);
     }
-    if (std::fabs(T - (h.D + h.V)) < 1e-9 && std::fabs(h.V) <= std::fabs(gap)) { h.D = T; h.V = 0; }
+    // landedHeadReadsGlide: a head that has arrived (the plant's meaning: within 1e-6 samples) is held at its target plus a term in time.glide, so it
+    // keeps reading the key after it has landed. (Skipping the snap above instead is inert: V falls below the ulp of D a few 1e-7 samples out and the head stalls there.)
+    if (plant::landedHeadReadsGlide && std::fabs(gap) < 1e-6) { h.D = T + 1e-9 * (p_[kGlide] - 0.3); h.V = 0; }
+    else if (std::fabs(T - (h.D + h.V)) < 1e-9 && std::fabs(h.V) <= std::fabs(gap)) { h.D = T; h.V = 0; }
     else h.D += h.V;
     if (tapeRan) tape_[k].c = static_cast<double>(n_) - h.D;  // the cursor follows a capped head
     finishStep(k, D0, tapeRan);
