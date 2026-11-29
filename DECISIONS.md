@@ -1668,3 +1668,13 @@ human asked what "hide" and the repitch keys mean here, then ruled:
 3. **A derivation recorded (critic L6):** the engine widened the lead's reading of `time.xfadeMs` to `time.change` ∈ {repitch,
    crossfade} or `time.mode` ∈ {sync}, because a repitch move past the 3 s fallback crossfades and every Sync tempo policy can
    hand a move to a fade (§3.6, §3.8).
+
+**D-053 A2 — A stalled glide is stated, not fixed (2026-11-29, the human, by poll).** T-022's critic (final check of round 3,
+H1) measured that a glide does not always land: under the exponential law the step V falls below half an ulp of D and the head
+stalls about 1e-8 samples short of its target (5.23e-8 in Sec, 2.62e-8 in Sync at glide 0.3), so the snap at `engine.h` never
+fires and the law still reads `time.glide`. A hidden Glide later set FASTER moves the head again, by under 1e-7 samples, at any
+time; set slower, it moves nothing. The tape head also stalls (6.97e-7 short) but a faster Glide does not restart it. Inaudible.
+**Ruled: no engine change.** SPEC §9 and `docs/face.md` state what the engine does, law by law, in place of "until the head
+lands within 1e-9 samples"; the suite's after half moves Glide both faster and slower and asserts exactly that (exponential and
+faster: differs; every other case: bit-identical). Rejected: landing a stalled head in the engine (a change to render bits,
+before goldens, and another critic round). D-053 A1's "nothing in the sound changes" holds.
