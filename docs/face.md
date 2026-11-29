@@ -126,9 +126,9 @@ a render bit-identical, and with it true, moving the key changes the render (`hi
 **Hidden means a new move ignores the key** (D-053 A1 ruling 1, A2). A key is hidden when no move that STARTS in that state is
 affected by it. A move already under way when the state changes still finishes with the key's value, in three places, each until a
 stated end. A repitch or tempo-owned glide in flight reads `time.glide` live (SPEC §3.6, §3.8; `time.law` is latched per move and
-does not act) until the head comes to rest. The head usually comes to rest a little short of its target, after some 25 - 30 glide
+does not act) until the head comes to a stop. The head usually stops a little short of its target, after some 25 - 30 glide
 time constants: tape about 1e-6 samples short, exponential about 1e-8; some 8 s at the default 0.3 s, up to about 2.5 minutes at 5 s.
-The law still reads `time.glide` at rest. Under the exponential law a hidden Glide set faster later moves the head again, by under
+The law still reads `time.glide` once stopped (the engine's own rest, §10, lands every head exactly and ends the window). Under the exponential law a hidden Glide set faster later moves the head again, by under
 1e-7 samples, at any time, which no one can hear. Set slower, it changes nothing. The tape head ignores both. A queued fade reads
 `time.xfadeMs` when it starts, not when its move arrived (§3.5): that window ends when the fade starts. A filter's cuts act through
 its 20 ms off-blend (§6). The core suite measures both sides of each (`hideInFlightWindow`), on both repitch laws and in Sec and
