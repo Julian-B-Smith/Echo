@@ -254,17 +254,22 @@ FACE_ROW = re.compile(r"^\|\s*(\d+)\s*\|\s*`([^`]+)`\s*\|(.*)\|\s*$")
 
 
 def parse_face(text):
-    """[(section, keyboard, key, name, unit, shown_when)]; section is 'face' or 'expanded'. A row with fewer cells reads as empty ones."""
-    rows, section = [], None
+    """[(section, keyboard, key, name, unit, shown_when, heading)]; section is 'face' or 'expanded', heading the `###` line the row sits under
+    ("" on the face). A row with fewer cells reads as empty ones."""
+    rows, section, heading = [], None, ""
     for line in text.splitlines():
         if line.startswith("## "):
             section = "expanded" if line.startswith("## The expanded view") else ("face" if line.startswith("## The face") else None)
+            heading = ""
+            continue
+        if line.startswith("### "):
+            heading = line[4:].strip()
             continue
         m = FACE_ROW.match(line)
         if m and section:
             cells = [c.strip().replace("`", "") for c in m.group(3).split("|")]
             cells += [""] * (4 - len(cells))  # a short row reads as empty cells, which the comparisons then refuse
-            rows.append((section, int(m.group(1)), m.group(2), cells[0], cells[1], cells[-1]))
+            rows.append((section, int(m.group(1)), m.group(2), cells[0], cells[1], cells[-1], heading))
     return rows
 
 
@@ -317,13 +322,18 @@ def face_problems(rows, params, fixed):
     exp_nums = [r[1] for r in exp_rows]
     if exp_nums != sorted(exp_nums):
         out.append(f"face.md: the expanded view's keyboard numbers {exp_nums} do not rise down the file")
+    # The groups are the file's own `###` headings ("Filters: the Input stage" is the group Filters), and a key sits under the heading of its group.
+    group_of = {"time": "Time", "filt": "Filters", "mod": "Modulation", "io": "I/O"}
     groups = []
     for r in exp_rows:
-        g = r[2].split(".")[0]
+        g = r[6].split(":")[0].strip()
         if not groups or groups[-1] != g:
             groups.append(g)
-    if groups != ["time", "filt", "mod", "io"]:
-        out.append(f"face.md: the expanded view's groups run {groups}, not time, filt, mod, io (Time, Filters, Modulation, I/O)")
+        want_g = group_of.get(r[2].split(".")[0])
+        if r[2] in by and g != want_g:
+            out.append(f"face.md: {r[2]} sits under the heading {r[6]!r}, not a {want_g} group")
+    if groups != ["Time", "Filters", "Modulation", "I/O"]:
+        out.append(f"face.md: the expanded view's groups run {groups}, not Time, Filters, Modulation, I/O")
     nums = [r[1] for r in rows]
     for n in sorted(set(nums)):
         if nums.count(n) > 1:
@@ -333,7 +343,7 @@ def face_problems(rows, params, fixed):
         out.append(f"face.md: the keyboard order has no {gaps} (1 ... {len(by)} each once)")
     for n in sorted(set(nums) - set(range(1, len(by) + 1))):
         out.append(f"face.md: keyboard number {n} is outside 1 ... {len(by)}")
-    for sec, kbd, k, name, unit, shown in rows:
+    for sec, kbd, k, name, unit, shown, _heading in rows:
         if k not in by:
             continue
         if name != by[k]["name"]:
@@ -487,7 +497,7 @@ def main():
     face_rows = parse_face((root / "docs" / "face.md").read_text())
 
     def rows_with(key, **kw):  # a copy of the rows with one row's cells changed (section, kbd, name, unit, shown)
-        idx = {"section": 0, "kbd": 1, "name": 3, "unit": 4, "shown": 5}
+        idx = {"section": 0, "kbd": 1, "name": 3, "unit": 4, "shown": 5, "heading": 6}
         out = []
         for r in face_rows:
             if r[2] == key:
@@ -515,7 +525,7 @@ def main():
     face_plants = (
         ("a key missing from the face spec", [r for r in face_rows if r[2] != "time.glide"], "is on neither the face"),
         ("a key listed twice", face_rows + [r for r in face_rows if r[2] == "time.glide"], "appears 2 times"),
-        ("an unknown key", face_rows + [("expanded", 30, "time.bogus", "Bogus", "—", "always")], "is not a key in params.json"),
+        ("an unknown key", face_rows + [("expanded", 30, "time.bogus", "Bogus", "—", "always", "I/O")], "is not a key in params.json"),
         ("a seventh key on the face", rows_with("time.offL", section="face"), "which are not among its six keys"),
         ("a fixed-row key moved off the face", rows_with("mix", section="expanded"), "fixed-row key mix is not on the face"),
         ("the face out of its order", [(r[0], {"fb.amount": swap["mix"], "mix": swap["fb.amount"]}.get(r[2], r[1])) + r[2:] for r in face_rows], "not in the order"),
@@ -524,6 +534,7 @@ def main():
         ("the face not keyboard 1-6", swap_face_expanded(face_rows), "the face's keyboard numbers"),
         ("expanded rows that do not rise down the file", [(r[0], {"time.offL": swap["time.offR"], "time.offR": swap["time.offL"]}.get(r[2], r[1])) + r[2:] for r in face_rows], "do not rise down the file"),
         ("the groups out of sequence", regroup(face_rows), "the expanded view's groups run"),
+        ("a filter row under the Modulation heading", rows_with("filt.loop.lpHz", heading="Modulation"), "sits under the heading"),
         ("a name that differs from params.json", rows_with("time.mode", name="Sync"), "is named"),
         ("a unit that differs from params.json", rows_with("fb.amount", unit="dB"), "has unit"),
         ("a hide condition that differs from params.json", rows_with("time.law", shown="time.change is crossfade"), "is shown when"),

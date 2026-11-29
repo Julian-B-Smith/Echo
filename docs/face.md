@@ -124,11 +124,13 @@ column with `params.json`; the core suite proves each condition against the engi
 a render bit-identical, and with it true, moving the key changes the render (`hideConditions`).
 
 **Hidden means a new move ignores the key** (D-053 A1 ruling 1). A key is hidden when no move that STARTS in that state is
-affected by it. A move already under way when the state changes still finishes with the key's value, in three places: a repitch
-or tempo-owned glide in flight reads `time.glide` live (SPEC §3.6, §3.8; `time.law` is latched per move and does not act); a
-queued fade reads `time.xfadeMs` when it starts, not when its move arrived (§3.5); a filter's cuts act through its 20 ms off-blend
-(§6). The core suite measures both sides of each (`hideInFlightWindow`): moved in flight, the render differs; moved after the
-slide, fade or blend has finished, it is bit-identical.
+affected by it. A move already under way when the state changes still finishes with the key's value, in three places, each until a
+stated end. A repitch or tempo-owned glide in flight reads `time.glide` live (SPEC §3.6, §3.8; `time.law` is latched per move and
+does not act) until the head lands on its target, within 1e-9 samples: about 25 - 30 glide time constants, some 8 s at the default
+0.3 s and up to about 2.5 minutes at 5 s, though the audible effect is gone after a few. A queued fade reads `time.xfadeMs` when it
+starts, not when its move arrived (§3.5): the window ends when that fade starts. A filter's cuts act through its 20 ms off-blend
+(§6). The core suite measures both sides of each (`hideInFlightWindow`), on both repitch laws and in Sec and Sync: moved in flight,
+the render differs; moved after the move has finished, it is bit-identical.
 
 Where the engine is wider than the first reading of SPEC: **`time.xfadeMs` acts under repitch**, not only under crossfade,
 because a repitch move past the 3 s fallback crossfades by it (SPEC §3.6), and in **every** Sync tempo mode, because a

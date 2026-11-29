@@ -3338,7 +3338,8 @@ double hideBpm(long pos) {
 }
 
 // Blocks of at most 128 samples cut at every setting, the host tempo per block (run() holds one tempo for the render).
-Out hideRender(const HideScript& s, const Vec& in, double (*bpmAt)(long) = hideBpm) {
+// `watch`, when given, is called after every block with the engine and the sample reached; returning true ends the render early.
+Out hideRender(const HideScript& s, const Vec& in, double (*bpmAt)(long) = hideBpm, const std::function<bool(const Echo&, long)>* watch = nullptr) {
   auto e = std::make_unique<Echo>();
   e->prepare(kSr, 4096);
   for (const auto& st : s.start) e->setParam(st.key, st.v);
@@ -3355,6 +3356,7 @@ Out hideRender(const HideScript& s, const Vec& in, double (*bpmAt)(long) = hideB
     const auto u = static_cast<std::size_t>(pos);
     e->process(in.data() + u, in.data() + u, o.L.data() + u, o.R.data() + u, static_cast<int>(len), bpmAt(pos));
     pos += len;
+    if (watch && (*watch)(*e, pos)) break;
   }
   return o;
 }
@@ -3533,17 +3535,47 @@ bool hideConditions(Detail& d) { return hideProof(d, g_report); }
 double hideFlatBpm(long) { return 120.0; }
 double hideStepBpm(long pos) { return static_cast<double>(pos) / kSr < 0.10 ? 120.0 : 100.0; }
 
+// What "the move has finished" means for each exception (D-053 A1; SPEC §9):
+//   glide: the head has LANDED on its target: within 1e-9 samples of it, where stepHead snaps it, about ln(gap / 1e-9) = 25 - 30 time constants
+//     of time.glide (some 8 s at the default 0.3 s). It is MEASURED, not assumed: a render of the same script with the hidden key untouched,
+//     watched through the engine's own `headDelay` / `fading` test reads (no new interface), reports the first block that ends with no fade
+//     and the head within 1e-9 samples of the target the script moves it to, or standing still (see hideLanding). The criterion is the SPEC's, not
+//     the engine's own snap, so a head that still read the key after landing (the plant landedHeadReadsGlide) is measured at the same time as a clean one.
+//   xfade: a queued fade reads time.xfadeMs when it STARTS, so the window ends when that fade starts (here at 0.5 s, the end of the first).
+//   filter: the 20 ms off-blend.
 struct InFlightCase {
   const char* name;
-  double seconds, inAt, afterAt, leakAt;  // render length; when the hidden key moves in flight / after; where the plant moves it instead
-  std::function<HideScript(double moveAt, bool moved, bool after)> build;
+  double inAt;        // when the hidden key moves while the move is under way
+  double finishedAt;  // when the move has finished; < 0 = measure the landing
+  double target;      // head 0's target delay in samples, for the landing
+  double leakAt;      // the test-side plant moves the key here instead (inside the window)
+  std::function<HideScript(double moveAt, bool moved)> build;
   double (*bpm)(long);
 };
+
+// Seconds at which head 0 has landed: the run is watched, after `fromS`, until no fade runs and head 0 is within 1e-9 samples of `target`
+// or has not moved over two blocks (the tape law can stall a few 1e-7 samples short, where its model reaches a fixed point and V is exactly 0:
+// still a landing, the head moves no more). Returns the cap when it never does.
+double hideLanding(const HideScript& s, const Vec& in, double (*bpm)(long), double target, double fromS, double capS) {
+  double found = capS, last = -1.0;
+  int still = 0;
+  const std::function<bool(const Echo&, long)> watch = [&](const Echo& e, long pos) {
+    const double t = static_cast<double>(pos) / kSr;
+    if (t < fromS) return false;
+    const double D = e.headDelay(0);
+    still = (!e.fading(0) && D == last) ? still + 1 : 0;
+    last = D;
+    if (!e.fading(0) && (std::fabs(D - target) < 1e-9 || still >= 2)) { found = t; return true; }
+    return t >= capS;
+  };
+  hideRender(s, in, bpm, &watch);
+  return found;
+}
 
 bool hideInFlight(Detail& d, bool report) {
   using namespace echo;
   g_rng = 13;
-  Vec in(S(1.4));
+  Vec in(S(12));
   for (auto& v : in) v = 0.5 * noise();
   auto script = [](std::vector<HideSetting> start, std::vector<std::pair<double, HideSetting>> later, bool moved, double at, HideSetting k) {
     HideScript s;
@@ -3554,60 +3586,75 @@ bool hideInFlight(Detail& d, bool report) {
     if (moved) s.later.push_back({S(at), k});
     return s;
   };
-  const std::vector<InFlightCase> cases = {
-      // Sec, repitch: a 300 -> 900 ms move under glide 4 s, time.change -> crossfade at 0.2 s (the glide is now hidden), time.glide moved.
-      // After: a short move under glide 0.02 s that has landed long before.
-      {"glide, sec, repitch slide", 0.8, 0.30, 0.60, 0.10,
-       [&](double at, bool moved, bool after) {
-         return after ? script({{kTimeMode, 0}, {kChange, 0}, {kTimeMs, 300}, {kGlide, 0.02}}, {{0.05, {kTimeMs, 400}}, {0.08, {kChange, 1}}}, moved, at, {kGlide, 3.0})
-                      : script({{kTimeMode, 0}, {kChange, 0}, {kTimeMs, 300}, {kGlide, 4.0}}, {{0.10, {kTimeMs, 900}}, {0.20, {kChange, 1}}}, moved, at, {kGlide, 0.5});
-       },
-       hideFlatBpm},
-      // Sec, crossfade 400 ms: a second target queued mid-fade, time.change -> jump (xfade hidden), time.xfadeMs moved before the queued fade starts.
-      {"xfade, sec, queued fade", 1.4, 0.30, 1.20, 0.30,
-       [&](double at, bool moved, bool) {
-         return script({{kTimeMode, 0}, {kChange, 1}, {kTimeMs, 300}, {kXfadeMs, 400}}, {{0.10, {kTimeMs, 900}}, {0.20, {kTimeMs, 600}}, {0.25, {kChange, 2}}}, moved, at,
-                       {kXfadeMs, 100});
-       },
-       hideFlatBpm},
-      // (Sec 100 ms, so the loop has signal in it at 0.2 s.) The loop filter off, a loop cut moved 5 ms later (inside the 20 ms blend), and after it.
-      {"filter, loop low cut, off-blend", 0.5, 0.205, 0.30, 0.205,
-       [&](double at, bool moved, bool) { return script({{kTimeMode, 0}, {kTimeMs, 100}}, {{0.20, {kLoopOn, 0}}}, moved, at, {kLoopHp, 1500}); }, hideFlatBpm},
-      {"filter, loop high cut, off-blend", 0.5, 0.205, 0.30, 0.205,
-       [&](double at, bool moved, bool) { return script({{kTimeMode, 0}, {kTimeMs, 100}}, {{0.20, {kLoopOn, 0}}}, moved, at, {kLoopLp, 1000}); }, hideFlatBpm},
-      // Sync, glide policy: a tempo step starts a tempo-owned glide, time.tempoMode -> follow at 0.2 s (the glide is hidden), time.glide moved.
-      {"glide, sync, tempo-owned slide", 1.1, 0.30, 0.90, 0.30,
-       [&](double at, bool moved, bool after) {
-         return script({{kTimeMode, 2}, {kTempoMode, 1}, {kChange, 1}, {kGlide, after ? 0.02 : 0.3}}, {{0.20, {kTempoMode, 2}}}, moved, at, {kGlide, 2.0});
-       },
-       hideStepBpm},
-  };
-  for (const InFlightCase& c : cases) {
-    const long n = S(c.seconds);
-    Vec x(in.begin(), in.begin() + n);
-    long at = 0;
-    char ch = 'L';
-    const Out inBase = hideRender(c.build(c.inAt, false, false), x, c.bpm), inMoved = hideRender(c.build(c.inAt, true, false), x, c.bpm);
-    if (hideSame(inBase, inMoved, &at, &ch)) {
-      d = std::string(c.name) + ": the hidden key moved in flight (at " + std::to_string(c.inAt) + " s) changes nothing: the scenario cannot see the in-flight window";
-      return false;
+  std::vector<InFlightCase> cases;
+  // The glide, on both laws: the SAME move in flight and after (Sec: 300 -> 900 ms at 0.1 s; Sync: a tempo step 120 -> 100 bpm at 0.1 s),
+  // glide 0.3 s, the key made hidden at 0.2 s (Sec: time.change -> crossfade; Sync: time.tempoMode -> follow), time.glide moved.
+  for (int law : {0, 1}) {
+    const std::string lawName = law == 0 ? "tape" : "exponential";
+    cases.push_back({law == 0 ? "glide, sec, tape slide" : "glide, sec, exponential slide", 1.5, -1, 43200.0, 0.30,
+                     [=](double at, bool moved) {
+                       return script({{kTimeMode, 0}, {kChange, 0}, {kLaw, static_cast<double>(law)}, {kTimeMs, 300}, {kGlide, 0.3}},
+                                     {{0.10, {kTimeMs, 900}}, {0.20, {kChange, 1}}}, moved, at, {kGlide, 0.5});
+                     },
+                     hideFlatBpm});
+    cases.push_back({law == 0 ? "glide, sync, tape tempo slide" : "glide, sync, exponential tempo slide", 1.5, -1, 28800.0, 0.30,
+                     [=](double at, bool moved) {
+                       return script({{kTimeMode, 2}, {kTempoMode, 1}, {kChange, 1}, {kLaw, static_cast<double>(law)}, {kGlide, 0.3}},
+                                     {{0.20, {kTempoMode, 2}}}, moved, at, {kGlide, 2.0});
+                     },
+                     hideStepBpm});
+  }
+  // Sec, crossfade 400 ms: a second target queued mid-fade, time.change -> jump (xfade hidden), time.xfadeMs moved before the queued fade starts.
+  cases.push_back({"xfade, sec, queued fade", 0.30, 0.50, 0.0, 0.30,
+                   [=](double at, bool moved) {
+                     return script({{kTimeMode, 0}, {kChange, 1}, {kTimeMs, 300}, {kXfadeMs, 400}},
+                                   {{0.10, {kTimeMs, 900}}, {0.20, {kTimeMs, 600}}, {0.25, {kChange, 2}}}, moved, at, {kXfadeMs, 100});
+                   },
+                   hideFlatBpm});
+  // The three filter positions off, a cut moved 5 ms later (inside the 20 ms blend) and after it. Sec 100 ms, so the loop has signal in it at 0.2 s.
+  struct Pos { const char* name; int on, hp, lp; };
+  for (const Pos& pz : {Pos{"input", kInOn, kInHp, kInLp}, Pos{"loop", kLoopOn, kLoopHp, kLoopLp}, Pos{"output", kOutOn, kOutHp, kOutLp}})
+    for (int high : {0, 1}) {
+      static std::vector<std::string> names;  // the case names must outlive the vector of cases
+      names.push_back(std::string("filter, ") + pz.name + (high ? " high cut" : " low cut") + ", off-blend");
+      const Pos p = pz;
+      const char* nm = names.back().c_str();
+      cases.push_back({nm, 0.205, 0.22, 0.0, 0.205,
+                       [=](double at, bool moved) {
+                         return script({{kTimeMode, 0}, {kTimeMs, 100}, {p.on, 1}}, {{0.20, {p.on, 0}}}, moved, at, high ? HideSetting{p.lp, 1000} : HideSetting{p.hp, 1500});
+                       },
+                       hideFlatBpm});
     }
-    const long inAt = at;
-    const char inCh = ch;
-    const double afterAt = plant::hideInFlightLeaks ? c.leakAt : c.afterAt;
-    const Out afBase = hideRender(c.build(afterAt, false, true), x, c.bpm), afMoved = hideRender(c.build(afterAt, true, true), x, c.bpm);
-    if (!hideSame(afBase, afMoved, &at, &ch)) {
-      char b[400];
-      std::snprintf(b, sizeof b, "%s: the hidden key moved at %.3f s, after its move has finished, changes the render (first at sample %ld, channel %c: %.17g vs %.17g)", c.name,
-                    afterAt, at, ch, (ch == 'L' ? afBase.L : afBase.R)[static_cast<std::size_t>(at)], (ch == 'L' ? afMoved.L : afMoved.R)[static_cast<std::size_t>(at)]);
-      d = b;
-      return false;
+
+  std::string fails;  // every case is run, so under a plant the detail lists each one the plant reached
+  for (const InFlightCase& c : cases) {
+    const double finishedAt = c.finishedAt >= 0 ? c.finishedAt : hideLanding(c.build(0, false), in, c.bpm, c.target, 0.25, 11.0);
+    const double afterAt = plant::hideInFlightLeaks ? c.leakAt : (c.finishedAt >= 0 ? c.finishedAt + 0.10 : finishedAt + 0.10);
+    const double seconds = std::max(afterAt, c.inAt) + 0.4;
+    Vec x(in.begin(), in.begin() + S(seconds));
+    long at = 0, inFirst = 0;
+    char ch = 'L', inCh = 'L';
+    const Out base = hideRender(c.build(0, false), x, c.bpm);
+    const Out inMoved = hideRender(c.build(c.inAt, true), x, c.bpm);
+    if (hideSame(base, inMoved, &inFirst, &inCh)) {
+      fails += std::string(c.name) + ": the hidden key moved in flight (at " + std::to_string(c.inAt) + " s) changes nothing: the scenario cannot see the in-flight window; ";
+      continue;
+    }
+    const Out afMoved = hideRender(c.build(afterAt, true), x, c.bpm);
+    if (!hideSame(base, afMoved, &at, &ch)) {
+      char b[420];
+      std::snprintf(b, sizeof b, "%s: the hidden key moved at %.3f s, %s its move finished (%.3f s), changes the render (first at sample %ld, channel %c: %.17g vs %.17g); ", c.name,
+                    afterAt, afterAt >= finishedAt ? "after" : "BEFORE", finishedAt, at, ch, (ch == 'L' ? base.L : base.R)[static_cast<std::size_t>(at)],
+                    (ch == 'L' ? afMoved.L : afMoved.R)[static_cast<std::size_t>(at)]);
+      fails += b;
+      continue;
     }
     if (report)
-      std::printf("  HIDE in flight: %-34s moved at %.3f s DIFFERS (first at sample %ld, channel %c); moved at %.3f s after it finished BIT-IDENTICAL\n", c.name, c.inAt, inAt, inCh,
-                  afterAt);
+      std::printf("  HIDE in flight: %-38s moved at %.3f s DIFFERS (first at sample %ld, channel %c); the move finished at %.3f s, moved at %.3f s BIT-IDENTICAL\n", c.name, c.inAt, inFirst,
+                  inCh, finishedAt, afterAt);
   }
-  return true;
+  d = fails;
+  return fails.empty();
 }
 bool hideInFlightWindow(Detail& d) { return hideInFlight(d, g_report); }
 
@@ -5290,7 +5337,7 @@ const std::vector<Check> kChecks = {
     {"GUI-21: a key the face hides cannot act (bit-identical renders with it moved, in every state its condition is false); a key it draws does (the same scenario differs, in every state its condition is true)",
      hideConditions, {"hideWrongCondition", "hideTooWide"}},
     {"GUI-21 in flight: a hidden key still acts in a move already under way (a repitch or tempo glide reads time.glide live, a queued fade reads time.xfadeMs when it starts, a filter's cuts act through its 20 ms off-blend); the same key moved after that move has finished is bit-identical",
-     hideInFlightWindow, {"hideInFlightLeaks"}},
+     hideInFlightWindow, {"hideInFlightLeaks", "landedHeadReadsGlide"}},
 };
 
 #ifdef ECHO_PLANTS
@@ -5355,7 +5402,7 @@ bool* plantFlag(std::string_view n) {
       {"paramNoLaw", &paramNoLaw}, {"paramNoName", &paramNoName}, {"normRoundTripOff", &normRoundTripOff},
       {"logLawLinear", &logLawLinear}, {"stepFloors", &stepFloors}, {"shapeStepLawLin", &shapeStepLawLin}, {"shapeLogMinZero", &shapeLogMinZero},
       {"shapeIoRange", &shapeIoRange}, {"shapeEmptyRange", &shapeEmptyRange}, {"shapeStepFraction", &shapeStepFraction},
-      {"hideWrongCondition", &hideWrongCondition}, {"hideTooWide", &hideTooWide}, {"hideInFlightLeaks", &hideInFlightLeaks},
+      {"hideWrongCondition", &hideWrongCondition}, {"hideTooWide", &hideTooWide}, {"hideInFlightLeaks", &hideInFlightLeaks}, {"landedHeadReadsGlide", &landedHeadReadsGlide},
   };
   for (const auto& p : table)
     if (n == p.n) return p.f;
@@ -5564,7 +5611,7 @@ int main(int argc, char** argv) {
                         "movingHeadStopsDead", "followHandoverStopsDead", "followCapDropsLengthening", "followCapDropsShortening",
                         "followKeepsStaleSpeed", "keyFadeChains", "tempoTickRelatches", "keyedRowSwapped", "stateDropsInactiveKey", "stateTrimsValue",
                         "paramNoLaw", "paramNoName", "normRoundTripOff", "logLawLinear", "stepFloors", "shapeStepLawLin", "shapeLogMinZero",
-                        "shapeIoRange", "shapeEmptyRange", "shapeStepFraction", "hideWrongCondition", "hideTooWide", "hideInFlightLeaks"}) {
+                        "shapeIoRange", "shapeEmptyRange", "shapeStepFraction", "hideWrongCondition", "hideTooWide", "hideInFlightLeaks", "landedHeadReadsGlide"}) {
     bool guarded = false;
     for (const auto& c : kChecks)
       for (const char* p : c.plants) guarded = guarded || std::string_view(p) == n;
