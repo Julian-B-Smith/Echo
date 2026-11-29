@@ -308,6 +308,22 @@ def face_problems(rows, params, fixed):
             out.append(f"face.md: fixed-row key {k} is not on the face")
     if sorted(r[2] for r in on_face) == sorted(want) and [r[2] for r in sorted(on_face, key=lambda r: r[1])] != want:
         out.append(f"face.md: the face reads {[r[2] for r in sorted(on_face, key=lambda r: r[1])]}, not in the order {want}")
+    # What the file says about its numbering: the face is keyboard 1 ... 6 (Clear follows the last, with no number), the expanded rows rise down
+    # the file, and its groups run Time, Filters, Modulation, I/O.
+    face_nums = sorted(r[1] for r in on_face)
+    if face_nums != list(range(1, len(want) + 1)):
+        out.append(f"face.md: the face's keyboard numbers are {face_nums}, not 1 ... {len(want)} (Clear follows {len(want)} and has no number)")
+    exp_rows = [r for r in rows if r[0] == "expanded"]
+    exp_nums = [r[1] for r in exp_rows]
+    if exp_nums != sorted(exp_nums):
+        out.append(f"face.md: the expanded view's keyboard numbers {exp_nums} do not rise down the file")
+    groups = []
+    for r in exp_rows:
+        g = r[2].split(".")[0]
+        if not groups or groups[-1] != g:
+            groups.append(g)
+    if groups != ["time", "filt", "mod", "io"]:
+        out.append(f"face.md: the expanded view's groups run {groups}, not time, filt, mod, io (Time, Filters, Modulation, I/O)")
     nums = [r[1] for r in rows]
     for n in sorted(set(nums)):
         if nums.count(n) > 1:
@@ -483,6 +499,19 @@ def main():
         return out
 
     swap = {r[2]: r[1] for r in face_rows}
+
+    def swap_face_expanded(rows):  # time.mode takes the number 7 and time.offL the number 1: still 1 ... 29 each once, the face no longer 1-6
+        n = {"time.mode": 7, "time.offL": 1}
+        return [(r[0], n.get(r[2], r[1])) + r[2:] for r in rows]
+
+    def regroup(rows):  # the I/O rows moved ahead of Modulation, the expanded rows renumbered to keep rising: only the group sequence is wrong
+        face = [r for r in rows if r[0] == "face"]
+        exp = [r for r in rows if r[0] == "expanded"]
+        io = [r for r in exp if r[2].startswith("io.")]
+        rest = [r for r in exp if not r[2].startswith("io.")]
+        k = next(i for i, r in enumerate(rest) if r[2].startswith("mod."))
+        order = rest[:k] + io + rest[k:]
+        return face + [(r[0], len(face) + 1 + i) + r[2:] for i, r in enumerate(order)]
     face_plants = (
         ("a key missing from the face spec", [r for r in face_rows if r[2] != "time.glide"], "is on neither the face"),
         ("a key listed twice", face_rows + [r for r in face_rows if r[2] == "time.glide"], "appears 2 times"),
@@ -492,6 +521,9 @@ def main():
         ("the face out of its order", [(r[0], {"fb.amount": swap["mix"], "mix": swap["fb.amount"]}.get(r[2], r[1])) + r[2:] for r in face_rows], "not in the order"),
         ("a keyboard number used twice", rows_with("time.glide", kbd=swap["time.tempoMode"]), "is used 2 times"),
         ("a gap in the keyboard order", rows_with("io.outGain", kbd=30), "has no [29]"),
+        ("the face not keyboard 1-6", swap_face_expanded(face_rows), "the face's keyboard numbers"),
+        ("expanded rows that do not rise down the file", [(r[0], {"time.offL": swap["time.offR"], "time.offR": swap["time.offL"]}.get(r[2], r[1])) + r[2:] for r in face_rows], "do not rise down the file"),
+        ("the groups out of sequence", regroup(face_rows), "the expanded view's groups run"),
         ("a name that differs from params.json", rows_with("time.mode", name="Sync"), "is named"),
         ("a unit that differs from params.json", rows_with("fb.amount", unit="dB"), "has unit"),
         ("a hide condition that differs from params.json", rows_with("time.law", shown="time.change is crossfade"), "is shown when"),

@@ -504,6 +504,10 @@ entries hold, and a key without the field is always drawn. A condition names ste
 partition of `time.mode` that the keyed fixed row (§16.4) carries. The core suite proves each against the engine: with it false, moving the key leaves a
 render bit-identical; with it true, moving the key changes the render. `time.xfadeMs` is drawn under repitch too, since a repitch move past the 3 s fallback
 (§3.6) crossfades by it, and in every sync tempo mode (§3.8). The face (`docs/face.md`) states each condition in words, and `check_manifest.py` holds it equal.
+**Hidden means a new move ignores the key** (D-053 A1): a key is hidden when no move that STARTS in that state is affected by it. Three moves already under
+way still finish with a hidden key's value: a repitch or tempo-owned glide in flight reads `time.glide` live (§3.6, §3.8; `time.law` is latched per move and does not
+act), a queued fade reads `time.xfadeMs` when it starts, not when its move arrived (§3.5), and a filter's cuts act through its 20 ms off-blend (§6). The suite measures
+both sides of each: moved in flight, the render differs; moved after the slide, fade or blend has finished, it is bit-identical.
 
 **Switch declarations, in A11's vocabulary as amended** (§12.1: an equal-gain crossfade of a stated length, or
 `gate`; §12.2: a seeded jump — the state that starts running is seeded from the value being applied, so the value

@@ -239,6 +239,7 @@ ECHO_PLANT(shapeEmptyRange)      // TEST-SIDE: a key (mix) has min == max
 ECHO_PLANT(shapeStepFraction)    // TEST-SIDE: a stepped key (time.div) has a fractional max
 ECHO_PLANT(hideWrongCondition)   // TEST-SIDE: the C++ mirror of the hide conditions draws filt.loop.lpHz only while the loop filter is OFF: it hides the key where it acts (shown_when.h)
 ECHO_PLANT(hideTooWide)          // TEST-SIDE: the mirror draws filt.in.hpHz in every state of the input filter: a key drawn where it cannot act (the positive control fails alone, no hidden state remains to fail first)
+ECHO_PLANT(hideInFlightLeaks)    // TEST-SIDE: the in-flight check's "after" half moves the hidden key while the slide, fade or blend is still in flight, as an engine that read it after landing would
 }  // namespace echo::plant
 
 #undef ECHO_PLANT

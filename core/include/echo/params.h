@@ -181,6 +181,11 @@ constexpr std::optional<int> paramIndex(std::string_view key) {
 // echo::toNorm / echo::fromNorm to it (echo_presets_fpc vs _nopragma).
 #if !defined(ECHO_FP_PRAGMA_OFF)
 #if defined(__clang__)
+// float_control(push/pop) saves and restores the includer's contraction mode too (checked with Apple clang 16: an
+// includer's `FP_CONTRACT ON` survives this header under -ffp-contract=off); a bare FP_CONTRACT DEFAULT would
+// reset to the command-line mode instead. GCC's push_options/pop_options below is the same kind of pair.
+// engine.h still ends with FP_CONTRACT DEFAULT (not changed here), so an includer's own setting is restored only past this file.
+#pragma float_control(push)
 #pragma STDC FP_CONTRACT OFF
 #elif defined(__GNUC__)
 #pragma GCC push_options
@@ -261,7 +266,7 @@ inline double toNorm(int key, double x) {
 
 #if !defined(ECHO_FP_PRAGMA_OFF)
 #if defined(__clang__)
-#pragma STDC FP_CONTRACT DEFAULT
+#pragma float_control(pop)
 #elif defined(__GNUC__)
 #pragma GCC pop_options
 #endif

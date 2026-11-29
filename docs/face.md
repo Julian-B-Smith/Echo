@@ -30,10 +30,10 @@ their own keyboard numbers: it shows `time.ms` in Sec and Hz and `time.div` in S
 (SPEC §16.4). In Hz the same `time.ms` reads as a frequency: SPEC §3.1, "Sec and hz are two readings of one stored
 `time.ms`: 1 s is 1 Hz, 500 ms is 2 Hz, 12 s is 0.083 Hz" (Hz = 1000 / ms). Flipping Sec and Hz moves no time (SPEC §3.5).
 
-**The dot and triplet gestures** are two toggles on the Time place, **in Sync only** (SPEC §3.1). They filter which RC-7.4 rows
-the Time knob steps through: straight, T (triplet) or D (dotted). They are face gestures, not keys: they save nothing and
-change no sound (D-050 ruling 4, A5 ruling 5), and a DAW lane on the second fixed id still spans all 22 rows (D-050 A5).
-Open: SPEC states the filter, not what both toggles on selects; Echo's own screen (M4) settles it.
+**The dot and triplet gestures** are two toggles on the Time place, **in Sync only** (SPEC §3.1). They add steps to the Time knob
+(D-050 ruling 4): with both off the knob steps through the straight RC-7.4 values only; Dots adds the dotted values and
+Triplets the triplets, in time order, so both on is all 22. They are face gestures, not keys: they save nothing and change no
+sound (D-050 ruling 4, A5 ruling 5), and a DAW lane on the second fixed id still spans all 22 rows (D-050 A5).
 
 **Type** is `route.mode`, drawn as three buttons by its `display` names (`params.json`); the face labels it Type and the
 saved labels stay as they are.
@@ -122,6 +122,13 @@ labels only, never a continuous value (D-053 ruling 4). The "shown when" column 
 (`; or` between alternatives, `and` inside one); `always` is a key with no condition. `check_manifest.py` compares the
 column with `params.json`; the core suite proves each condition against the engine: with it false, moving the key leaves
 a render bit-identical, and with it true, moving the key changes the render (`hideConditions`).
+
+**Hidden means a new move ignores the key** (D-053 A1 ruling 1). A key is hidden when no move that STARTS in that state is
+affected by it. A move already under way when the state changes still finishes with the key's value, in three places: a repitch
+or tempo-owned glide in flight reads `time.glide` live (SPEC §3.6, §3.8; `time.law` is latched per move and does not act); a
+queued fade reads `time.xfadeMs` when it starts, not when its move arrived (§3.5); a filter's cuts act through its 20 ms off-blend
+(§6). The core suite measures both sides of each (`hideInFlightWindow`): moved in flight, the render differs; moved after the
+slide, fade or blend has finished, it is bit-identical.
 
 Where the engine is wider than the first reading of SPEC: **`time.xfadeMs` acts under repitch**, not only under crossfade,
 because a repitch move past the 3 s fallback crossfades by it (SPEC §3.6), and in **every** Sync tempo mode, because a

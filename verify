@@ -308,8 +308,12 @@ core_gate() {
   # echo/params.h's own pragma (T-022): the normalised laws, called out of line by
   # `echo_presets --norm` (the symbols are echo::toNorm / echo::fromNorm; nothing else of
   # params.h is arithmetic). Fused ops inside them must be 0 with the pragma and > 0
-  # without, where the ISA fuses at all.
-  if command -v objdump >/dev/null 2>&1 || command -v otool >/dev/null 2>&1; then
+  # without. D-053 A1 ruling 2: no disassembler is a failure, not a skip, and "0 without"
+  # is accepted only when this compiler really does not fuse a bare a*b+c (the engine
+  # probe's own vacuity test), so a probe that cannot see contraction cannot pass.
+  if ! command -v objdump >/dev/null 2>&1 && ! command -v otool >/dev/null 2>&1; then
+    echo "verify: core — fp-contract (params.h): no disassembler (objdump or otool) to count fused ops with" >&2; ok=1
+  else
     local qp qn
     fused_params() {  # $1 binary: fused-op count inside echo::toNorm / echo::fromNorm
       local d
@@ -325,7 +329,14 @@ core_gate() {
     elif [ "$qn" -gt 0 ]; then
       echo "fp-contract (params.h): OK — echo::toNorm/fromNorm hold 0 fused ops with the pragma, $qn without"
     else
-      echo "fp-contract (params.h): NOT SEEN here — no fused op in echo::toNorm/fromNorm even without the pragma (this ISA/compiler did not contract them)"
+      local fl2 cxxq asm2; cxxq="$(command -v c++ || command -v g++)"
+      case "$("$cxxq" --version 2>&1)" in *clang*) fl2="-ffp-contract=on" ;; *) fl2="-ffp-contract=fast" ;; esac
+      case "$(uname -m)" in x86_64|amd64) fl2="$fl2 -mfma" ;; esac
+      asm2="$(printf 'double f(double a,double b,double c){return a*b+c;}\n' | "$cxxq" -O3 $fl2 -x c++ -S -o - - 2>&1)"
+      case "$asm2" in
+        *fmadd*|*vfmadd*|*fmla*) echo "verify: core — fp-contract probe (params.h) is vacuous: this compiler fuses a*b+c with '$fl2', yet echo::toNorm/fromNorm hold no fused op even without the pragma" >&2; ok=1 ;;
+        *) echo "fp-contract (params.h): NOT APPLICABLE here — '$fl2' emits no fused op for a bare a*b+c, so no fused op in echo::toNorm/fromNorm without the pragma is expected" ;;
+      esac
     fi
   fi
   local cxx probe; cxx="$(command -v c++ || command -v g++ || command -v clang++)"
