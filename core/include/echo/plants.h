@@ -28,6 +28,13 @@ ECHO_PLANT(loopFilterInCircuit)  // a loop filter that is "off" still filters (A
 ECHO_PLANT(timeHalfSample)       // every read sits half a sample late (time accuracy)
 ECHO_PLANT(fixedCoefRate)        // filter coefficients computed at 48 kHz whatever the host rate
 ECHO_PLANT(tempoIgnored)         // synced time ignores the host tempo (always 120 bpm)
+ECHO_PLANT(meterIgnored)         // a bar row ignores the meter (always 4/4; T-047, horde ADR-420's contract test)
+ECHO_PLANT(meterSnaps)           // a meter change lands the heads at once: a bare jump of the read position
+ECHO_PLANT(meterGlidesAtRest)    // at rest the meter does not land: a stale meter moves the heads on wake
+ECHO_PLANT(meterDenUnchecked)    // a denominator below 1 is taken as sent (4/0: an infinite bar)
+ECHO_PLANT(meterAllRows)         // every row reads the meter, note rows too
+ECHO_PLANT(meterLandsLate)       // a meter change lands on the block's LAST sample: when it acts depends on the host's blocks
+ECHO_PLANT(meterIsKeyMove)       // a meter change moves the heads as a KEY move (time.change), not as the tempo does (time.tempoMode)
 ECHO_PLANT(clampTruncates)       // a synced time past 12 s is clamped, not halved (§3.4)
 ECHO_PLANT(antiDenormalDc)       // 1e-20 added to every line write (D-005's rejected injection)
 ECHO_PLANT(noTailGate)           // the tail gate never fires: float decay outlives the declaration

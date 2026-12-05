@@ -9,8 +9,11 @@
 // prepared. What the header does NOT declare yet stays a DEGRADED, TEMPORARY
 // SHIM (INTEGRATIONS rule 2), in the shape horde already admits from Bulwark's
 // (contract §1.1), each a rename at the call site once FOUNDATIONS rules it:
-//   - process(inL, inR, outL, outR, int n, double bpm): the signature is open
-//     there (Echo's brief echo-002, question 1). Tempo is data, never a clock.
+//   - process(inL, inR, outL, outR, int n, double bpm, int num = 4, int den = 4):
+//     the signature is open there (Echo's brief echo-002, question 1). Tempo and
+//     meter are data, never a clock: horde's rack sends the meter beside the
+//     tempo (horde ADR-420, contract §12.13; T-047, D-054 ruling 2, which chose two
+//     trailing arguments so every existing caller is unchanged).
 //   - the state entry: saveState / stageState / adoptStaged (T-015, below) and
 //     the older loadState(span<KeyValue>) it lands through; the arguments are
 //     open there (echo-002, question 2; horde RS-6.9).
@@ -201,6 +204,7 @@ class Echo {
     w_ = 0;  // before clearLoop(): the logical clear starts at the write index
     if (!plant::resetKeepsLine) clearLoop();
     bpm_ = bpmPrev_ = 120.0;
+    barQ_ = 4.0;  // a fresh instance is in 4/4, as horde's engine is without a host transport (SPEC-ENGINE RC-7)
     loadLeft_ = 0;
     fadeLands_ = false;
     actionsN_ = 0;
@@ -304,9 +308,14 @@ class Echo {
   // ---- process --------------------------------------------------------------
   // bpm: the host tempo for THIS block; <= 1 falls back to 120. Within the block
   // it is interpolated per sample from the previous block's value (§3.3).
+  // num / den: the host's meter for THIS block (T-047; horde ADR-420), 4/4 when
+  // absent or not a meter (meterQuarters). Only the bar rows read it (RC-7.4). A
+  // meter is a step, never interpolated: it lands on the block's first running
+  // sample and moves a synced bar-row time as a tempo change does (time.tempoMode,
+  // §3.3); at rest it lands, as the tempo does.
   // IN PLACE is allowed: inL == outL and inR == outR (tested, T-013). Any other
   // overlap (partial, or crossed: inL == outR) is not.
-  void process(const double* inL, const double* inR, double* outL, double* outR, int n, double bpm) {
+  void process(const double* inL, const double* inR, double* outL, double* outR, int n, double bpm, int num = 4, int den = 4) {
     if (!prepared_ || n <= 0) {
       for (int i = 0; i < n; ++i) outL[i] = outR[i] = 0.0;
       actionsN_ = actionsDone_ = 0;
@@ -331,6 +340,9 @@ class Echo {
     if (plant::latchClears) { tapIn_.clip.store(false, std::memory_order_relaxed); tapOut_.clip.store(false, std::memory_order_relaxed); }
     double pkIn = 0.0, pkOut = 0.0;
     const double bpmEnd = (std::isfinite(bpm) && bpm > 1.0) ? bpm : 120.0;
+    const double barQEnd = plant::meterIgnored ? 4.0
+                           : (plant::meterDenUnchecked && num >= 1) ? static_cast<double>(num) * 4.0 / den
+                           : meterQuarters(num, den);
     if (idle_ && !plant::tempoGlidesAtRest) bpmPrev_ = bpmEnd;  // at rest the tempo lands, never glides (§3.3)
     double bpmStart = bpmPrev_;  // re-landed if the instance rests and wakes inside this block
     const bool sync = synced();
@@ -348,7 +360,7 @@ class Echo {
       if (!std::isfinite(xR)) { xR = 0.0; countRepair(); }
 
       if (idle_) {
-        atRest(bpmEnd);
+        atRest(bpmEnd, barQEnd);
         if (!plant::tempoGlidesAtRest) bpmStart = bpmEnd;
         const bool wake = plant::wakeLeftOnly ? (xL != 0.0) : (xL != 0.0 || xR != 0.0);
         if (!wake) {
@@ -401,9 +413,21 @@ class Echo {
       const double b = plant::tempoIgnored ? 120.0 : bpmStart + (bpmEnd - bpmStart) * (i + 1) / n;
       const bool tempoMoved = sync && b != bpm_;
       bpm_ = b;
-      if (tempoMoved) resolveBoth(b);
-      // A move's class (SPEC §3.5): a key moved it (1) or the tempo alone (2).
-      const int cls = paramMoved_ ? 1 : (tempoMoved ? 2 : 0);
+      // The meter (T-047): a step, landing here on the block's first running sample. It moves a time only
+      // when synced on a bar row (a note row never reads it); otherwise it is only stored, for when one is.
+      bool meterMoved = false;
+      if (barQ_ != barQEnd && (!plant::meterLandsLate || i == n - 1)) {
+        meterMoved = sync && (plant::meterAllRows || kDivisions[static_cast<std::size_t>(p_[kDiv])].bar);
+        barQ_ = barQEnd;
+      }
+      if (tempoMoved || meterMoved) resolveBoth(b);
+      if (meterMoved && plant::meterIsKeyMove) paramMoved_ = true;  // the plant: the meter follows time.change
+      if (meterMoved && plant::meterSnaps) {  // the plant: the heads land on the new time, a bare jump, and no move starts
+        for (int k = 0; k < 2; ++k) landHead(k);
+        meterMoved = false;
+      }
+      // A move's class (SPEC §3.5): a key moved it (1) or the tempo alone (2); a meter change is the tempo's.
+      const int cls = paramMoved_ ? 1 : ((tempoMoved || meterMoved) ? 2 : 0);
       paramMoved_ = false;
 
       // A load fades the old audio out over 20 ms, then ends it (§10, D-020).
@@ -969,7 +993,8 @@ class Echo {
     const bool sync = synced();
     const double b = (bpm > 1.0) ? bpm : 120.0;
     const int div = static_cast<int>(p_[kDiv]);
-    const double base = sync ? kDivisions[static_cast<std::size_t>(div)].beats * 60.0 / b : p_[kTimeMs] / 1000.0;
+    const double q = plant::meterAllRows ? kDivisions[static_cast<std::size_t>(div)].beats * (barQ_ / 4.0) : divisionQuarters(div, barQ_);
+    const double base = sync ? q * 60.0 / b : p_[kTimeMs] / 1000.0;
     double tL = base * (1.0 + p_[kOffL] / 100.0), tR = base * (1.0 + p_[kOffR] / 100.0);
     if (plant::offsetRewrite) {  // the plant: the offset written distributively, can round another way at a nonzero offset (at 0 both are exactly base)
       tL = base + base * (p_[kOffL] / 100.0);
@@ -977,7 +1002,10 @@ class Echo {
     }
     folded_ = false;
     if (sync && !plant::clampTruncates)
-      while (std::max(tL, tR) > k::kMaxDelayS) { tL *= 0.5; tR *= 0.5; folded_ = true; }
+      // Bounded (critic T-047 L1): 64 halvings fold any finite time Echo can be given (4 bars at 1 bpm is 960 s, 7 halvings),
+      // so a finite time folds exactly as an unbounded loop would; a time that is not finite (only a planted unchecked
+      // meter makes one) cannot spin the audio thread, and the clamp below takes it to 12 s.
+      for (int f = 0; f < 64 && std::max(tL, tR) > k::kMaxDelayS; ++f) { tL *= 0.5; tR *= 0.5; folded_ = true; }
     const double lo = plant::noMinFloor ? 0.0 : k::kMinDelayS;
     tL = std::clamp(tL, lo, k::kMaxDelayS);
     tR = std::clamp(tR, lo, k::kMaxDelayS);
@@ -1869,15 +1897,19 @@ class Echo {
 
   // One resting sample. Everything lands ONCE per change (critic M4: snapping
   // every sample made resting cost more CPU than running): on entering rest and
-  // after any setParam / load while resting. The tempo and heads land too.
-  void atRest(double bpmEnd) {
+  // after any setParam / load while resting. The tempo, the meter and heads land too.
+  void atRest(double bpmEnd, double barQEnd) {
     bool land = false;
     if (plant::restRamps) { tickRamps(); tickFilters(); tickRoute(); }
     else if (restDirty_) { snapAll(true); restDirty_ = false; land = true; }
     if (!plant::tempoGlidesAtRest) {
-      const bool moved = bpm_ != bpmEnd;
+      const bool moved = bpm_ != bpmEnd || (barQ_ != barQEnd && !plant::meterGlidesAtRest);
       bpm_ = bpmPrev_ = bpmEnd;
+      if (!plant::meterGlidesAtRest) barQ_ = barQEnd;
       if (moved) resolveBoth(bpmEnd);
+    } else if (barQ_ != barQEnd && !plant::meterGlidesAtRest) {  // the tempo plant glides a stale tempo; the meter still lands
+      barQ_ = barQEnd;
+      resolveBoth(bpm_);
     }
     for (int k = 0; k < 2; ++k) {
       if (head_[k].D != tT_[k] || head_[k].fade) { landHead(k); land = true; }
@@ -1939,6 +1971,7 @@ class Echo {
   std::int64_t tailN_ = 0;
   Head head_[2];
   double bpm_ = 120.0, bpmPrev_ = 120.0;
+  double barQ_ = 4.0;  // the meter in quarter notes a bar (num x 4 / den), 4/4 until the host sends one (T-047)
   int loadLeft_ = 0;
   double fadeWg_ = 0.0;          // the old wet level, frozen while a load fades (D-020)
   bool fadeLands_ = false;       // the running fade ends by adopting a patch (a load); false for a Clear alone

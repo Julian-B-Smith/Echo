@@ -8,7 +8,8 @@ and labels (rate and smoothing since T-016, closing T-007's item). A drift in
 either file goes red. Since T-045 it also compares the fixed row (`echo_manifest
 --fixed`, params.h kFixedControls) with params.json's `fixedControls`, validates
 a keyed entry (`keyBy`) by horde's proposed refusals, and reads each flip key's
-§12.7 `switch` object as well as the older prose form.
+§12.7 `switch` object. Since T-047 (D-054; horde ADR-420, §12.13) a switch another key
+chooses is a `by-key` object, and the older prose form is no longer admitted.
 
 Usage: check_manifest.py <path to echo_manifest>
 
@@ -25,6 +26,7 @@ and a plant counts only if it raises ITS message.
 import copy
 import json
 import pathlib
+import re
 import subprocess
 import sys
 
@@ -45,68 +47,110 @@ def diff(spec, cpp):
     return out
 
 
-# A11's structural rule (contract §12.1, §12.2; T-018): every flip-class key declares how it
-# switches. Each clause of its declaration (a mode-dependent key lists one per mode, separated by
-# ';') must be an equal-gain crossfade with a stated length (ms, or the time.xfadeMs key), a gate,
-# a seeded jump, or a deferral. A bare jump of signal-path state is not admitted.
-import re
-# FULL match per clause (critic T-018 M4: a search would admit "instant, no gate" or "not a seeded jump"):
-# an optional "mode = " prefix, then exactly one admitted form, each STARTING the clause.
-SWITCH_OK = re.compile(r"(\w+ = )?(equal-gain crossfade, (\d+(\.\d+)? ms|time\.xfadeMs)|seeded jump( .*| ?\(.*)?|deferred: .+|gate( .*)?)")
-
-
 # §12.7 (ADR-309): a `switch` OBJECT: `method` one of four, `length_s` in seconds (0 for silent), `law` where it applies.
-# `crossfade` is the equal-gain crossfade, the only law admitted, so it must say so and must have a length; Echo declares no `of`.
+# `crossfade` is the equal-gain crossfade, the only law admitted, so it must say so and must have a length.
+# §12.13 (ADR-420, on Echo's echo-005; T-047, D-054): where ANOTHER key chooses the method, the switch is
+# {"method": "by-key", "of": <stepped key>, "map": {<label>: <plain object>, ...}}, and a plain object inside a map may
+# give `length_of` (a key whose value is the length, in that key's own unit) in place of `length_s`. The older prose form
+# is gone with it: every flip key now declares an object. Each refusal below has its own message and its own plant in
+# main(), and a plant counts only if it raises ITS message.
 SWITCH_METHODS = ("crossfade", "gate", "seeded-jump", "silent")
+LENGTH_UNITS = ("s", "ms")  # a `length_of` key must hold a length
 
 
-def switch_object_problems(key, sw):
+def switch_object_problems(key, sw, by_key=None):
+    """A plain §12.7 object. `by_key` is the module's params by key when the object is an entry of a by-key map, the only
+    place `length_of` is admitted (§12.13)."""
     out = []
     if sw.get("method") not in SWITCH_METHODS:
         out.append(f"{key}: switch method {sw.get('method')!r} is outside crossfade, gate, seeded-jump, silent")
-    length = sw.get("length_s")
-    if isinstance(length, bool) or not isinstance(length, (int, float)) or length < 0:
-        out.append(f"{key}: switch length_s {length!r} is missing or not a number of seconds")
-    elif sw.get("method") == "crossfade" and length == 0:
-        out.append(f"{key}: a crossfade of length 0 s is a bare jump")
-    elif sw.get("method") == "silent" and length != 0:
-        out.append(f"{key}: a silent switch has length_s 0, not {length!r}")
+    if "length_of" in sw and by_key is not None:
+        if "length_s" in sw:
+            out.append(f"{key}: a switch gives length_s or length_of, not both")
+        ref = by_key.get(sw["length_of"]) if isinstance(sw["length_of"], str) else None
+        if ref is None:
+            out.append(f"{key}: switch length_of {sw['length_of']!r} names no key of the module")
+        elif ref.get("type") != "scalar" or ref.get("unit") not in LENGTH_UNITS:
+            out.append(f"{key}: switch length_of {sw['length_of']!r} is not a length (a scalar in {' or '.join(LENGTH_UNITS)}; got {ref.get('type')} in {ref.get('unit')!r})")
+        elif sw.get("method") == "silent":
+            out.append(f"{key}: a silent switch has length_s 0, not a length_of")
+    else:
+        length = sw.get("length_s")
+        if isinstance(length, bool) or not isinstance(length, (int, float)) or length < 0:
+            out.append(f"{key}: switch length_s {length!r} is missing or not a number of seconds")
+        elif sw.get("method") == "crossfade" and length == 0:
+            out.append(f"{key}: a crossfade of length 0 s is a bare jump")
+        elif sw.get("method") == "silent" and length != 0:
+            out.append(f"{key}: a silent switch has length_s 0, not {length!r}")
     if sw.get("method") == "crossfade" and sw.get("law") != "equal-gain":
         out.append(f"{key}: a crossfade declares law 'equal-gain' (the only law admitted), not {sw.get('law')!r}")
     if sw.get("method") == "silent" and "law" in sw:
         out.append(f"{key}: a silent switch blends nothing, so it declares no law (got {sw.get('law')!r})")
-    for extra in set(sw) - {"method", "length_s", "law"}:
-        out.append(f"{key}: switch field {extra!r}: Echo declares no `of`, and only method, length_s and law are read here")
+    known = {"method", "length_s", "law"} | ({"length_of"} if by_key is not None else set())
+    for extra in sorted(set(sw) - known):
+        out.append(f"{key}: switch field {extra!r} is not read here (a plain object has method, length_s and law; length_of only inside a by-key map)")
     return out
 
 
-# Prose is the older form, kept ONLY for these two keys until horde answers echo-005 Ask 2 (a §12.7 form that names
-# time.change as the switch's source). Every other flip key declares the object.
-PROSE_UNTIL_ECHO_005_ASK_2 = ("time.mode", "time.div")
+def by_key_problems(key, sw, by_key):
+    """§12.13's form, and its two refusals as horde words them (a map missing a label of its `of` key; an `of` that is
+    not a stepped key of the module), plus a label the `of` key does not have, and a field the form does not name."""
+    out = []
+    of = sw.get("of")
+    src = by_key.get(of) if isinstance(of, str) else None
+    if src is None or src.get("type") != "stepped":
+        out.append(f"{key}: a by-key switch's of {of!r} is not a stepped key of the module")
+    if of == key:
+        out.append(f"{key}: a by-key switch cannot be chosen by its own key")
+    m = sw.get("map")
+    if not isinstance(m, dict) or not m:
+        out.append(f"{key}: a by-key switch's map must be an object of label -> switch")
+        return out
+    labels = src.get("labels", []) if src is not None else []
+    if src is not None and src.get("type") == "stepped":
+        for lab in labels:
+            if lab not in m:
+                out.append(f"{key}: a by-key switch's map misses label {lab!r} of {of}")
+        for lab in m:
+            if lab not in labels:
+                out.append(f"{key}: a by-key switch's map names {lab!r}, which is no label of {of}")
+    for lab, entry in m.items():
+        if not isinstance(entry, dict) or entry.get("method") == "by-key":
+            out.append(f"{key}: by-key entry {lab!r} must be a plain §12.7 object")
+            continue
+        out += switch_object_problems(f"{key}[{lab}]", entry, by_key)
+    for extra in sorted(set(sw) - {"method", "of", "map"}):
+        out.append(f"{key}: by-key switch field {extra!r} is not part of the form (method, of, map)")
+    return out
+
+
+# The by-key object Echo filed in echo-005 (seq 4) and horde admitted as written (ADR-420): time.mode and time.div must
+# declare exactly this (T-047 criterion 5). The form check above would admit another well-formed object, such as a 5 ms
+# jump; this pin does not (critic T-047 L4).
+ECHO_005_BY_KEY = {"method": "by-key", "of": "time.change", "map": {
+    "repitch": {"method": "seeded-jump", "length_s": 0},
+    "crossfade": {"method": "crossfade", "length_of": "time.xfadeMs", "law": "equal-gain"},
+    "jump": {"method": "crossfade", "length_s": 0.003, "law": "equal-gain"}}}
+BY_KEY_KEYS = ("time.mode", "time.div")
 
 
 def switch_problems(params):
-    """Every flip key's switch, in either admitted form: a §12.7 object, or the older prose (time.mode and time.div,
-    until echo-005 Ask 2 is answered)."""
+    """Every flip key's switch: a plain §12.7 object, or a §12.13 by-key object. Nothing else is admitted."""
     out = []
+    by_key = {x["key"]: x for x in params}
+    for k in BY_KEY_KEYS:
+        if k in by_key and by_key[k].get("switch") != ECHO_005_BY_KEY:
+            out.append(f"{k}: switch is not the by-key object echo-005 filed and ADR-420 admitted")
     for x in params:
         if x.get("morph") != "jump":
             continue
-        decl = x.get("switch", "")
-        if isinstance(decl, dict):
+        decl = x.get("switch")
+        if not isinstance(decl, dict):
+            out.append(f"{x['key']}: switch {decl!r} is not a §12.7 object (prose is no longer admitted; §12.13)")
+        elif decl.get("method") == "by-key":
+            out += by_key_problems(x["key"], decl, by_key)
+        else:
             out += switch_object_problems(x["key"], decl)
-            continue
-        if not isinstance(decl, str):
-            out.append(f"{x['key']}: switch {decl!r} is neither a §12.7 object nor prose")
-            continue
-        if x["key"] not in PROSE_UNTIL_ECHO_005_ASK_2:
-            out.append(f"{x['key']}: switch is prose; only {', '.join(PROSE_UNTIL_ECHO_005_ASK_2)} may stay prose (echo-005 Ask 2), every other key declares a §12.7 object")
-            continue
-        body = decl.split(":", 1)[1] if decl.startswith("moves the read head:") else decl
-        clauses = [c.strip() for c in body.split(";")] if decl.startswith("moves the read head:") else [decl.strip()]
-        for c in clauses:
-            if not SWITCH_OK.fullmatch(c):
-                out.append(f"{x['key']}: switch clause {c!r} declares no crossfade length, gate, seeded jump or deferral")
     return out
 
 
@@ -384,32 +428,63 @@ def main():
         print("check_manifest: the detector did NOT see a renamed action (vacuous)", file=sys.stderr)
         return 1
 
-    # A11's switch declarations, proven first on a planted bare switch (its crossfade removed).
+    # A11's switch declarations (§12.7 and §12.13's by-key), each refusal proven on its own plant: the plant counts only if
+    # switch_problems raises the message that names its fault (a substring of it), not merely some message.
     full_spec = json.loads((root / "spec" / "params.json").read_text())["params"]
     nswitch = 0
-    # (what, key, declaration). Prose faults are planted on time.div, a key that may still be prose, so each fails for its own
-    # reason; object faults on route.mode. route.mode with its OLD VALID prose must be refused (prose is for two keys only).
-    for what, key, text in (("a bare switch", "time.div", "instant"),
-                            ("a crossfade with its length removed", "time.div", "equal-gain crossfade"),
-                            ("a negated form", "time.div", "not a seeded jump"),
-                            ("route.mode with its old valid prose (prose is for time.mode and time.div only)", "route.mode", "equal-gain crossfade, 20 ms"),
-                            # the §12.7 object form (T-045)
-                            ("an object whose method is outside the four", "route.mode", {"method": "instant", "length_s": 0}),
-                            ("an object crossfade with no length_s", "route.mode", {"method": "crossfade", "law": "equal-gain"}),
-                            ("an object crossfade of another law", "route.mode", {"method": "crossfade", "length_s": 0.02, "law": "equal-power"}),
-                            ("an object silent switch with a length", "route.mode", {"method": "silent", "length_s": 0.02}),
-                            ("an object silent switch with a law", "route.mode", {"method": "silent", "length_s": 0, "law": "equal-gain"}),
-                            ("an object with a field this check does not know", "route.mode", {"method": "gate", "length_s": 0.01, "of": "the moon"}),
-                            ("a key with no switch at all", "route.mode", None)):
+    XF = {"method": "crossfade", "length_of": "time.xfadeMs", "law": "equal-gain"}
+    def bk(**over):  # time.div's by-key switch, with `over` replacing or (value None) removing top-level fields
+        sw = copy.deepcopy(next(x for x in full_spec if x["key"] == "time.div")["switch"])
+        for f, v in over.items():
+            if v is None:
+                sw.pop(f, None)
+            else:
+                sw[f] = v
+        return sw
+    def bk_map(**entries):  # the same with map entries replaced (value None removes the label)
+        sw = bk()
+        for lab, v in entries.items():
+            if v is None:
+                del sw["map"][lab]
+            else:
+                sw["map"][lab] = v
+        return sw
+    for what, key, decl, msg in (
+            # plain §12.7 objects (T-045)
+            ("prose (no longer admitted)", "route.mode", "equal-gain crossfade, 20 ms", "is not a §12.7 object"),
+            ("a key with no switch at all", "route.mode", None, "is not a §12.7 object"),
+            ("an object whose method is outside the four", "route.mode", {"method": "instant", "length_s": 0}, "outside crossfade"),
+            ("an object crossfade with no length_s", "route.mode", {"method": "crossfade", "law": "equal-gain"}, "missing or not a number"),
+            ("an object crossfade of length 0", "route.mode", {"method": "crossfade", "length_s": 0, "law": "equal-gain"}, "bare jump"),
+            ("an object crossfade of another law", "route.mode", {"method": "crossfade", "length_s": 0.02, "law": "equal-power"}, "the only law admitted"),
+            ("an object silent switch with a length", "route.mode", {"method": "silent", "length_s": 0.02}, "silent switch has length_s 0"),
+            ("an object silent switch with a law", "route.mode", {"method": "silent", "length_s": 0, "law": "equal-gain"}, "blends nothing"),
+            ("an object with a field this check does not know", "route.mode", {"method": "gate", "length_s": 0.01, "of": "the moon"}, "is not read here"),
+            ("length_of outside a by-key map", "route.mode", {"method": "crossfade", "length_of": "time.xfadeMs", "law": "equal-gain"}, "is not read here"),
+            # §12.13's by-key form (T-047): horde's two refusals first, then Echo's own
+            ("a by-key map missing a label of its of key (horde's refusal 1)", "time.div", bk_map(jump=None), "misses label 'jump'"),
+            ("a by-key of naming a key that is not stepped (horde's refusal 2)", "time.div", bk(of="time.xfadeMs"), "is not a stepped key"),
+            ("a by-key of naming no key", "time.div", bk(of="time.nope"), "is not a stepped key"),
+            ("a by-key entry whose length_of names no key", "time.div", bk_map(crossfade=dict(XF, length_of="time.nope")), "names no key"),
+            ("a by-key entry whose length_of is not a length", "time.div", bk_map(crossfade=dict(XF, length_of="mix")), "is not a length"),
+            ("a by-key entry with both length_s and length_of", "time.div", bk_map(crossfade=dict(XF, length_s=0.06)), "not both"),
+            ("a by-key map naming a label its of key lacks", "time.div", bk_map(glide={"method": "silent", "length_s": 0}), "no label of"),
+            ("a by-key chosen by its own key", "time.mode", dict(bk(), of="time.mode"), "by its own key"),
+            ("a by-key with no map", "time.div", bk(map=None), "map must be"),
+            ("a by-key entry that is itself by-key", "time.div", bk_map(jump=bk()), "must be a plain"),
+            ("a by-key entry that is a bare crossfade", "time.div", bk_map(jump={"method": "crossfade", "length_s": 0, "law": "equal-gain"}), "bare jump"),
+            ("a by-key with a field the form does not name", "time.div", bk(law="equal-gain"), "not part of the form"),
+            ("a well-formed by-key that is not echo-005's (a 5 ms jump)", "time.mode", bk_map(jump={"method": "crossfade", "length_s": 0.005, "law": "equal-gain"}), "echo-005 filed")):
         planted = copy.deepcopy(full_spec)
         for x in planted:
             if x["key"] == key:
-                if text is None:
+                if decl is None:
                     del x["switch"]
                 else:
-                    x["switch"] = text
-        if not switch_problems(planted):
-            print(f"check_manifest: the switch check did NOT see {what} (vacuous)", file=sys.stderr)
+                    x["switch"] = decl
+        got = switch_problems(planted)
+        if not any(msg in g for g in got):
+            print(f"check_manifest: the switch check did NOT see {what} (wanted {msg!r}, got {got!r})", file=sys.stderr)
             return 1
         nswitch += 1
 
@@ -556,9 +631,9 @@ def main():
     if problems:
         return 1
     flips = [x for x in full_spec if x.get("morph") == "jump"]
-    nobj = sum(1 for x in flips if isinstance(x.get("switch"), dict))
+    nby = sum(1 for x in flips if isinstance(x.get("switch"), dict) and x["switch"].get("method") == "by-key")
     print(f"check_manifest: OK — {len(cpp)} keys, {len(cpp_actions)} action(s) and {len(cpp_fixed)} fixed controls equal spec/params.json; {len(plants)} planted drifts seen; "
-          f"all {len(flips)} flip keys declare an admitted switch ({nobj} as §12.7 objects, {len(flips) - nobj} in prose pending echo-005 Ask 2; A11; {nswitch} planted switch faults seen); display names parallel to labels ({ndisplay} planted faults seen); "
+          f"all {len(flips)} flip keys declare an admitted switch ({len(flips) - nby} as §12.7 objects, {nby} as §12.13 by-key; A11; {nswitch} planted switch faults seen); display names parallel to labels ({ndisplay} planted faults seen); "
           f"the keyed fixed row is valid ({len(row_plants)} planted row faults seen); "
           f"{len(cpp_shown)} hide conditions are well formed and equal the C++ mirror ({len(shown_plants) + len(mirror_plants)} planted faults seen); "
           f"docs/face.md places all {len(full_spec)} keys once, the six-key face in order, keyboard 1-{len(full_spec)} ({len(face_plants)} planted faults seen)")
