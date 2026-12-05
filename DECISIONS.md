@@ -1695,3 +1695,14 @@ every FX module's screen the slot's dry in and wet out. Nothing is asked of Echo
    change, authorised here.
 3. **`intake/rack-slot-contract.md` is re-pinned to horde main in T-047**, with `intake_gate`'s sha256, so Echo builds against the
    text that rules it (§12.12, §12.13). Rejected: keeping the old pin and citing horde's tree. A protected path, authorised here.
+
+## D-055 — T-034 gains a criterion: a generation's spectrum window holds that generation only (2026-12-05, the human)
+
+A private sketch of the sonar-scope glass (made 2026-12-05 from Echo's own renders of the factory bank; not tracked) drew
+the factory Dotted Ping-Pong's spectra and showed generation 1 flat at the top. The cause is in `ir_view.h`:
+`irGenerationWindows` gives ping-pong's left channel first = t0 and spacing = t0 + t1, and `irGenerationSpectra` centres a
+window one spacing wide on each arrival, so generation 1's window is [0, 2·t0) and holds the dry impulse at 0 whenever Mix
+is below 100 %. The suite's spectra rows render only at Mix 100 % (`core/tests/ir_tests.cpp`), so no check sees it. M4 is not
+gated yet and no golden is cut, so nothing shipped is wrong; T-034's spectrum page would draw it. The human ruled, on the
+lead's question, to record it as a T-034 criterion (ROADMAP criterion 6) rather than leave it to T-034's build. An
+acceptance-criteria change, authorised here. Not ruled: the fix itself (narrow the window, or refuse), left to T-034.

@@ -22,7 +22,7 @@ with HIGH findings the author's own suite had passed.
   (D-037 – D-040), T-016 on its own PR (D-041): **batch 2 done**. Batch 3's four items done
   2026-10-28 (D-042 – D-045): T-017 on PR #24 (2975c34), T-018 on PR #25 (1a78af5), T-019 on
   PR #26 (2966256), T-020 on PR #27 (985c1d1); the T-021 bank draft B3 also plans is not
-  started (the bank holds the init only). Batch 4 (T-021 finished, T-022, T-023) next; D-048 (2026-10-29) adds T-038 and T-039 ahead of T-022's face; D-049 adds T-040, T-041 and T-042 before T-023 (all three done); D-050 (2026-11-03) removes macros and `time.scale`: T-039 rewritten, T-044 and T-045 added (T-039, T-044 and T-046 done; T-046 added by D-050 A3, widened by A4). T-043 done 2026-11-24 (D-051: the state budget is 4 KiB, horde ADR-401); T-045 done 2026-11-24 (D-050 A5: the keyed Time row, two DAW lanes, `time.div` on RC-7.4, §12.7 switch objects; `echo-005` answered 2026-11-29, yes to both: T-047). D-052 (2026-11-27): the sonar scope is Echo's glass (horde ADR-409); the first answer on `fx-glass` is filed. T-022's criteria 1 – 4 met 2026-11-29 (D-053: the laws, `docs/face.md`, the hide conditions as data); its acceptance is open. D-054 (2026-12-05): horde's answer to `echo-005` and its scope-tap notice read; T-047 added (the meter beside the tempo, `by-key` declarations, the intake re-pin). **M4 (the IR
+  started (the bank holds the init only). Batch 4 (T-021 finished, T-022, T-023) next; D-048 (2026-10-29) adds T-038 and T-039 ahead of T-022's face; D-049 adds T-040, T-041 and T-042 before T-023 (all three done); D-050 (2026-11-03) removes macros and `time.scale`: T-039 rewritten, T-044 and T-045 added (T-039, T-044 and T-046 done; T-046 added by D-050 A3, widened by A4). T-043 done 2026-11-24 (D-051: the state budget is 4 KiB, horde ADR-401); T-045 done 2026-11-24 (D-050 A5: the keyed Time row, two DAW lanes, `time.div` on RC-7.4, §12.7 switch objects; `echo-005` answered 2026-11-29, yes to both: T-047). D-052 (2026-11-27): the sonar scope is Echo's glass (horde ADR-409); the first answer on `fx-glass` is filed. T-022's criteria 1 – 4 met 2026-11-29 (D-053: the laws, `docs/face.md`, the hide conditions as data); its acceptance is open. D-054 (2026-12-05): horde's answer to `echo-005` and its scope-tap notice read; T-047 added (the meter beside the tempo, `by-key` declarations, the intake re-pin). D-055 (2026-12-05): T-034 gains criterion 6, the ping-pong spectra window the glass sketch found. **M4 (the IR
   display and Echo's screen) is under way beside it** (D-027, D-030): T-030 – T-032 done (PR #15,
   PR #16); T-033 open (T-014 is on main, PR #20); T-036 (gate 4's flicker) done 2026-10-28 (D-046).
 - **Oracle:** `./verify fast` = kit integrity, leak gate, private-name gate,
@@ -856,7 +856,7 @@ filings need the human's go-ahead each time.
 - **Scope:** new `screen/`. It holds `echo-screen.html` (the 160 × 144 glass on horde's
   chassis contract, plus an expanded view with the stem echogram on the tempo grid,
   the spectrum strip and the EDC), the WebAssembly build of `ir_render.h` and `ir_view.h` (D-030), and
-  `tools/screen_smoke.mjs` in `./verify` (a human gate).
+  `tools/screen_smoke.mjs` in `./verify` (a human gate). `ir_view.h` and its suite for criterion 6 (D-055).
 - **Acceptance criteria:**
   0. **One glass, the sonar scope (D-052, horde ADR-409; replaces D-030's two glasses):** the
      sonar scope, with the stem echogram, the spectrum strip and the EDC as pages on it, all
@@ -878,6 +878,13 @@ filings need the human's go-ahead each time.
      - Each is checked headlessly with a planted control.
   5. It follows horde's chassis rules: canvas and CSS only, no WebGL, no wheel
      listeners, deterministic.
+  6. **A generation's window holds that generation only (D-055).** The spectrum page's windows
+     (`ir_view.h`, `irGenerationWindows` / `irGenerationSpectra`) never take in the dry impulse or
+     another generation. Today ping-pong's left window for generation 1 spans [0, 2·t0), so below
+     Mix 100 % it holds the dry impulse at 0; the suite's spectra rows render only at Mix 100 %, so
+     nothing sees it (`core/tests/ir_tests.cpp`, the spectra check). Fixed or refused with a stated
+     reason, and checked on every routing at a Mix below 100 % (the factory Dotted Ping-Pong, Mix 32 %),
+     with a planted window that takes in the dry impulse going red.
 - **Out of scope:** horde's tree; the house-style backup UI (M3's T-022).
 
 ### T-035 — M4: the workshop and close (B4-5)
