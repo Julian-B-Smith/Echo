@@ -1678,3 +1678,20 @@ time; set slower, it moves nothing. The tape head also stalls (6.97e-7 short) bu
 lands within 1e-9 samples"; the suite's after half moves Glide both faster and slower and asserts exactly that (exponential and
 faster: differs; every other case: bit-identical). Rejected: landing a stalled head in the engine (a change to render bits,
 before goldens, and another critic round). D-053 A1's "nothing in the sound changes" holds.
+
+## D-054 — horde answered `echo-005` yes to both; T-047 lands Echo's side; the scope-tap notice read (2026-12-05, the human, by poll)
+
+horde answered `echo-005` on 2026-11-29 (seq 5, `integrations/echo/response-meter-switch-form.md` in horde's tree; horde ADR-420;
+rack-slot contract §12.13, on horde main): the rack delivers the meter (numerator and denominator, 4/4 when the host sends none)
+beside the tempo with each process call, and A11 gains the `by-key` switch form exactly as Echo wrote it. `ball: Echo`. The same day
+horde filed `notice-scope-tap.md` (thread `fx-glass`, seq 3, `ball: none`; ADR-419, RS-4.13, §12.12; delivered by PR #46): horde hands
+every FX module's screen the slot's dry in and wet out. Nothing is asked of Echo; T-034 may draw it. The lead read both on
+2026-12-05, when the human asked. The human ruled, by poll:
+1. **T-047 is added with six criteria** (ROADMAP): the meter in `process`; horde's contract test (1 bar = 2.000 s in 4/4, 1.500 s
+   in 3/4 at 120 bpm) with a planted control; a meter change moves a synced time as a tempo change does, click-gated at four rates;
+   4/4 renders bit-identical; `time.mode` and `time.div` declare `by-key`, with refusal plants; verify, a trace and a notice to horde.
+2. **The meter enters `process` as two trailing arguments**, `num = 4, den = 4`, so existing callers are unchanged; FOUNDATIONS'
+   spelling replaces the shim at M3's ABI swap. Rejected: a transport struct (every caller and test changes now). A public-interface
+   change, authorised here.
+3. **`intake/rack-slot-contract.md` is re-pinned to horde main in T-047**, with `intake_gate`'s sha256, so Echo builds against the
+   text that rules it (§12.12, §12.13). Rejected: keeping the old pin and citing horde's tree. A protected path, authorised here.

@@ -22,7 +22,7 @@ with HIGH findings the author's own suite had passed.
   (D-037 – D-040), T-016 on its own PR (D-041): **batch 2 done**. Batch 3's four items done
   2026-10-28 (D-042 – D-045): T-017 on PR #24 (2975c34), T-018 on PR #25 (1a78af5), T-019 on
   PR #26 (2966256), T-020 on PR #27 (985c1d1); the T-021 bank draft B3 also plans is not
-  started (the bank holds the init only). Batch 4 (T-021 finished, T-022, T-023) next; D-048 (2026-10-29) adds T-038 and T-039 ahead of T-022's face; D-049 adds T-040, T-041 and T-042 before T-023 (all three done); D-050 (2026-11-03) removes macros and `time.scale`: T-039 rewritten, T-044 and T-045 added (T-039, T-044 and T-046 done; T-046 added by D-050 A3, widened by A4). T-043 done 2026-11-24 (D-051: the state budget is 4 KiB, horde ADR-401); T-045 done 2026-11-24 (D-050 A5: the keyed Time row, two DAW lanes, `time.div` on RC-7.4, §12.7 switch objects; `echo-005` open). D-052 (2026-11-27): the sonar scope is Echo's glass (horde ADR-409); the first answer on `fx-glass` is filed. T-022's criteria 1 – 4 met 2026-11-29 (D-053: the laws, `docs/face.md`, the hide conditions as data); its acceptance is open. **M4 (the IR
+  started (the bank holds the init only). Batch 4 (T-021 finished, T-022, T-023) next; D-048 (2026-10-29) adds T-038 and T-039 ahead of T-022's face; D-049 adds T-040, T-041 and T-042 before T-023 (all three done); D-050 (2026-11-03) removes macros and `time.scale`: T-039 rewritten, T-044 and T-045 added (T-039, T-044 and T-046 done; T-046 added by D-050 A3, widened by A4). T-043 done 2026-11-24 (D-051: the state budget is 4 KiB, horde ADR-401); T-045 done 2026-11-24 (D-050 A5: the keyed Time row, two DAW lanes, `time.div` on RC-7.4, §12.7 switch objects; `echo-005` answered 2026-11-29, yes to both: T-047). D-052 (2026-11-27): the sonar scope is Echo's glass (horde ADR-409); the first answer on `fx-glass` is filed. T-022's criteria 1 – 4 met 2026-11-29 (D-053: the laws, `docs/face.md`, the hide conditions as data); its acceptance is open. D-054 (2026-12-05): horde's answer to `echo-005` and its scope-tap notice read; T-047 added (the meter beside the tempo, `by-key` declarations, the intake re-pin). **M4 (the IR
   display and Echo's screen) is under way beside it** (D-027, D-030): T-030 – T-032 done (PR #15,
   PR #16); T-033 open (T-014 is on main, PR #20); T-036 (gate 4's flicker) done 2026-10-28 (D-046).
 - **Oracle:** `./verify fast` = kit integrity, leak gate, private-name gate,
@@ -1110,6 +1110,7 @@ filings need the human's go-ahead each time.
 - **Status:** done 2026-11-24 (D-050 A5, rulings 1 - 12; trace `traces/2026-11-24-t045-row-divisions.md`; critic FIX-THEN-SHIP, all fixed).
   Stacked on T-043's PR. `echo-005` (horde PR #1521) is open, respond by 2026-12-01: until it is answered, bar rows count four quarters
   and `time.mode` / `time.div` declare their switch in prose (A11 reads them Undeclared, stated).
+  `echo-005` was answered 2026-11-29 (horde ADR-420): yes to both. T-047 lands Echo's side (D-054).
 - **Scope:** `spec/params.json`, SPEC §3.1, §9, §16.2, §16.4, the lock (`--decision D-050`, its rulings 7 and A5), `tools/manifest_lock.py`
   and `tools/check_manifest.py` for the row's `keyBy` and §12.7's switch objects, `params.h`, `engine.h`'s division lengths,
   `presets.h` and the bank file, the lab's mirror and `tools/lab_smoke.mjs`, the suite's `time.div` uses, README and CODEMAP counts.
@@ -1137,6 +1138,31 @@ filings need the human's go-ahead each time.
   5. A key's fade that ends hands over to `time.tempoMode`: on a 1 bpm/s ramp, after a key's crossfade or jump, follow and glide start no fade and crossfade runs its own stream (D-050 A4).
   6. A `time.change` or `time.law` flip during a key's glide on a ramp renders bit-identically to no flip (D-050 A4).
 - **Out of scope:** the time keys themselves (T-044); the row (T-045); tempo moves with no key move, already gated by `clickSweep`.
+
+### T-047 — M3: the meter beside the tempo; `time.mode` and `time.div` declare `by-key` (D-054; horde ADR-420)
+- **Status:** open (added 2026-12-05 by D-054; criteria accepted by the human by poll the same day). Before the module cutoff, 2026-12-11.
+- **Why:** horde answered `echo-005` on 2026-11-29 (seq 5, `integrations/echo/response-meter-switch-form.md` in horde's tree; ADR-420;
+  rack-slot contract §12.13): the rack delivers the meter beside the tempo with each process call, and A11 gains the `by-key` form as
+  Echo wrote it. `ball: Echo`.
+- **Scope:** `engine.h` (`process` and the bar rows' length), SPEC §3.1, §3.3, §3.8, §9, §16.4 and the header's amendment line,
+  `spec/params.json` (the two `switch` objects and the schema sentence), `tools/check_manifest.py` (the `by-key` form and its plants),
+  `plants.h`, `core_tests.cpp`, the lab's mirror and `tools/lab_smoke.mjs` where they read bar rows, `intake/rack-slot-contract.md` and
+  `intake_gate`'s pin (re-pinned to horde main, D-054 ruling 3), README and CODEMAP counts.
+- **Acceptance criteria:**
+  1. `process` takes the meter as data beside bpm, as two trailing arguments, numerator and denominator, defaulting to 4/4
+     (D-054 ruling 2): `process(inL, inR, outL, outR, n, bpm, num = 4, den = 4)`. A meter that is absent or invalid reads 4/4, as a
+     bpm of 1 or less reads 120. A bar is num × 4 / den quarter notes. Nothing is read from a clock or the host.
+  2. horde's contract test (§12.13): `time.div = 1 bar` at 120 bpm reads 2.000 s in 4/4 and 1.500 s in 3/4. Only the bar rows move
+     with the meter; every other row keeps its length. A planted fault that ignores the meter goes red.
+  3. A meter change moves a synced time as a tempo change does (`time.tempoMode`), with click rows at 44.1, 48, 96 and 192 kHz,
+     worst of 8 phases, under 2.5 with zero backstop hits. `kClickMax` does not move.
+  4. At 4/4 every render is bit-identical: the presets and stereo gates are byte-identical and `module_version` does not move.
+  5. `time.mode` and `time.div` declare the `by-key` object as `echo-005` wrote it (`of: time.change`; repitch, crossfade with
+     `length_of: time.xfadeMs`, jump). `check_manifest` reads the form and refuses a broken one, each refusal a must-fail plant: a `map`
+     missing a label of its `of` key, an `of` that is not a stepped key, a `length_of` naming no key. The sec ↔ hz flip, which moves
+     nothing, stays a SPEC §9 sentence (the form cannot carry it). The "until `echo-005`" lines in SPEC and `spec/params.json` go.
+  6. `./verify fast` green, a trace, and a notice to horde on thread `echo-fixed-row-modes` once it lands (filed at the human's go-ahead).
+- **Out of scope:** horde's side (its contract PR and notice); the scope tap (horde's, RS-4.13) and T-034's bar lines; the face (T-022).
 
 ## Open questions (blocking — ask the human)
 
