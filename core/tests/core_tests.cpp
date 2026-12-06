@@ -1724,6 +1724,164 @@ bool clickSweep(Detail& d) {
   return true;
 }
 
+// ---- M3 T-047: the meter beside the tempo (horde ADR-420, contract §12.13; D-054) ----
+
+// Render in blocks of up to 512, cut wherever the meter changes, so a change lands on its exact sample at any shift.
+// meterAt(i) is the meter for the block that starts at sample i; the tempo is held.
+Out runMeter(Echo& e, const Vec& inL, const Vec& inR, double bpm, const std::function<std::pair<int, int>(long)>& meterAt,
+             const std::vector<long>& cuts = {}, long maxBlock = 512) {
+  const long n = static_cast<long>(inL.size());
+  Out o{zeros(n), zeros(n)};
+  long pos = 0;
+  while (pos < n) {
+    long len = std::min<long>(maxBlock, n - pos);
+    for (long c : cuts)
+      if (c > pos && c < pos + len) len = c - pos;
+    const auto [num, den] = meterAt(pos);
+    const auto u = static_cast<std::size_t>(pos);
+    e.process(inL.data() + u, inR.data() + u, o.L.data() + u, o.R.data() + u, static_cast<int>(len), bpm, num, den);
+    pos += len;
+  }
+  return o;
+}
+
+// Criteria 1 and 2: horde's contract test (§12.13), "time.div = 1 bar at 120 bpm reads 2.000 s in 4/4 and 1.500 s in
+// 3/4", read where it is heard: the first repeat's sample. Then 7/8 (3.5 quarters: 1.750 s), and four pairs that are not
+// a meter (0/4, 4/0, -3/4, 0/0), which read 4/4. Each under time.tempoMode crossfade, so a meter that failed to land at
+// rest would FADE on the first running sample and be seen (under the default, glide, it would glide unseen; critic T-047 M1).
+// Then the paths a host hits: a resting instance whose meter changes, then wakes; a reset under a 3/4 host. Then every
+// row: at 3/4 and 7/8 a bar row scales by exactly barQ / 4 and every note row (1/2D among them, index 14) keeps its 4/4
+// length to the bit. Plants: meterIgnored (every meter 4/4: the 3/4 repeat lands at 2.000 s), meterGlidesAtRest (the meter
+// does not land at rest: a fade on wake), meterDenUnchecked (4/0 taken as sent: an infinite bar, folded and clamped to
+// 12 s, never repeating in the render), meterAllRows (note rows scale too).
+bool meterBars(Detail& d) {
+  struct Row { int num, den; long at; };
+  for (const Row r : {Row{4, 4, 96000}, Row{3, 4, 72000}, Row{7, 8, 84000}, Row{0, 4, 96000}, Row{4, 0, 96000}, Row{-3, 4, 96000}, Row{0, 0, 96000}}) {
+    auto e = mk({{"filt.loop.on", 0}, {"time.mode", 2}, {"time.div", dv("1 bar")}, {"time.tempoMode", 0}, {"fb.amount", 0}, {"mix", 100}});
+    const auto o = runMeter(*e, impulse(S(2.2)), zeros(S(2.2)), 120.0, [&](long) { return std::pair{r.num, r.den}; });
+    long arg = 0;
+    double m = -1;
+    for (long i = 0; i < S(2.2); ++i)
+      if (std::fabs(o.L[i]) > m) { m = std::fabs(o.L[i]); arg = i; }
+    REQUIRE(arg == r.at, "1 bar at 120 bpm in %d/%d repeats at %.6f s, expected %.3f s", r.num, r.den, arg / kSr, r.at / kSr);
+    REQUIRE(e->fadeCount(0) == 0, "1 bar in %d/%d: the first block faded in from 4/4 (%llu fades): at rest the meter lands", r.num, r.den,
+            static_cast<unsigned long long>(e->fadeCount(0)));
+  }
+  {  // a resting instance: 0.5 s of silence at 4/4, then the host sends 3/4 and the impulse arrives; then a reset under 3/4
+    auto e = mk({{"filt.loop.on", 0}, {"time.mode", 2}, {"time.div", dv("1 bar")}, {"time.tempoMode", 0}, {"fb.amount", 0}, {"mix", 100}});
+    auto peakAt = [](const Out& o) { long a = 0; double m = -1; for (long i = 0; i < static_cast<long>(o.L.size()); ++i) if (std::fabs(o.L[i]) > m) { m = std::fabs(o.L[i]); a = i; } return a; };
+    for (const char* path : {"rest, then 3/4, then a wake", "a reset under a 3/4 host"}) {
+      if (path[0] == 'r' && path[1] == 'e' && path[2] == 's') runMeter(*e, zeros(S(0.5)), zeros(S(0.5)), 120.0, [](long) { return std::pair{4, 4}; });
+      else e->reset();
+      const auto o = runMeter(*e, impulse(S(2.2)), zeros(S(2.2)), 120.0, [](long) { return std::pair{3, 4}; });
+      REQUIRE(peakAt(o) == 72000 && e->fadeCount(0) == 0, "%s: 1 bar repeats at %.6f s with %llu fades (expected 1.500 s, none: at rest the meter lands)",
+              path, peakAt(o) / kSr, static_cast<unsigned long long>(e->fadeCount(0)));
+    }
+  }
+  for (const auto& [num, den] : {std::pair{3, 4}, std::pair{7, 8}}) {
+    const double f = num * 4.0 / den / 4.0;
+    for (int div = 0; div < static_cast<int>(echo::kDivisions.size()); ++div) {
+      auto times = [&](int nm, int dn) {
+        auto e = mk({{"time.mode", 2}, {"time.div", static_cast<double>(div)}, {"fb.amount", 0}});
+        runMeter(*e, zeros(64), zeros(64), 120.0, [&](long) { return std::pair{nm, dn}; });
+        return e->resolvedTimes()[0];
+      };
+      const double t4 = times(4, 4), tm = times(num, den);
+      const bool bar = echo::kDivisions[static_cast<std::size_t>(div)].bar;
+      if (bar) REQUIRE(std::fabs(tm - t4 * f) <= 1e-12 * t4, "%s in %d/%d: %.9f s, expected %.9f s (a bar row is barQ / 4 of its 4/4 length)",
+                       echo::labels::kDiv[static_cast<std::size_t>(div)].data(), num, den, tm, t4 * f);
+      else REQUIRE(tm == t4, "%s in %d/%d: %.9f s, expected %.9f s to the bit (a note row never reads the meter)",
+                   echo::labels::kDiv[static_cast<std::size_t>(div)].data(), num, den, tm, t4);
+    }
+  }
+  // The bar rows themselves (13, 15-21, never 14) are pinned by a static_assert in params.h: a constant, not a detector.
+  return true;
+}
+
+// Criterion 3, behaviour: a meter change moves a synced bar-row time exactly as a tempo change does, by time.tempoMode,
+// whatever time.change says (here repitch, the default, which a key move would follow). Synced 1 bar at 240 bpm (1 s),
+// 4/4 -> 3/4 at 0.5 s (time.glide 0.05, so the glide lands well inside the 3 s render): crossfade fades and never bends the speed; glide bends and never fades; follow crossfades (a 4:3
+// step is past its 50 cents). A note row (1/4) does not move at all (a free time never reads a division: resolveBoth's
+// unsynced branch, no detector of its own). And when a change acts does not depend on the host's blocks: a change cut at
+// one sample renders bit-identically at blocks of 1, 37 and 512. The plants: meterIsKeyMove moves the heads as a key move
+// (repitch: crossfade mode glides instead), meterSnaps lands them at once (no fade, no bend), meterAllRows moves the note
+// row, meterLandsLate lands a change on its block's last sample.
+bool meterAsTempo(Detail& d) {
+  const long n = S(3.0), at = S(0.5);
+  const Vec in(n, 0.1);
+  auto meter = [=](long i) { return i < at ? std::pair{4, 4} : std::pair{3, 4}; };
+  for (int mode : {0, 1, 2}) {
+    auto e = mk({{"time.mode", 2}, {"time.div", dv("1 bar")}, {"time.tempoMode", static_cast<double>(mode)}, {"time.change", 0}, {"time.glide", 0.05}, {"fb.amount", 0}});
+    e->resetStats();
+    runMeter(*e, in, in, 240.0, meter, {at});
+    const auto st = e->speedStats(0);
+    const auto fades = e->fadeCount(0);
+    REQUIRE(e->headDelay(0) == 0.75 * kSr, "tempoMode %d: the head ends at %.1f samples, expected %.1f (3/4 at 240 bpm)", mode, e->headDelay(0), 0.75 * kSr);
+    if (mode != 1)
+      REQUIRE(fades >= 1 && std::fabs(st.sMax - 1) < 1e-12 && std::fabs(st.sMin - 1) < 1e-12,
+              "tempoMode %s: a meter change made %llu fades, speed [%.6f, %.6f] (must crossfade and never bend)", mode ? "follow" : "crossfade",
+              static_cast<unsigned long long>(fades), st.sMin, st.sMax);
+    else
+      REQUIRE(fades == 0 && st.sMax > 1.0, "tempoMode glide: a meter change made %llu fades, max speed %.6f (must glide by the law)",
+              static_cast<unsigned long long>(fades), st.sMax);
+  }
+  {
+    auto e = mk({{"time.mode", 2}, {"time.div", dv("1/4")}, {"fb.amount", 0}});
+    e->resetStats();
+    const double before = (runMeter(*e, Vec(at, 0.1), Vec(at, 0.1), 240.0, meter), e->headDelay(0));
+    runMeter(*e, Vec(at, 0.1), Vec(at, 0.1), 240.0, [](long) { return std::pair{3, 4}; });
+    REQUIRE(e->fadeCount(0) == 0 && e->headDelay(0) == before && std::fabs(e->speedStats(0).sMax - 1) < 1e-12,
+            "synced 1/4: a meter change moved a note row (%llu fades, head %.1f -> %.1f, max speed %.6f)",
+            static_cast<unsigned long long>(e->fadeCount(0)), before, e->headDelay(0), e->speedStats(0).sMax);
+  }
+  {
+    // The change lands at 1.3 s, after the 1 s line has filled, so both heads of its crossfade read sound.
+    const long at2 = S(1.3) + 5;
+    const Vec s = sine(S(2.0), 330.0, 0.5);
+    Out ref;
+    for (long blk : {1L, 37L, 512L}) {
+      auto e = mk({{"time.mode", 2}, {"time.div", dv("1 bar")}, {"time.tempoMode", 0}, {"fb.amount", 30}});
+      const Out o = runMeter(*e, s, s, 240.0, [=](long i) { return i < at2 ? std::pair{4, 4} : std::pair{3, 4}; }, {at2}, blk);
+      if (blk == 1) ref = o;
+      else REQUIRE(o.L == ref.L && o.R == ref.R, "a meter change cut at sample %ld renders differently at blocks of %ld and 1", at2, blk);
+    }
+  }
+  return true;
+}
+
+// Criterion 3, clicks: the meter change's three tempo modes on the click probe, 4/4 -> 3/4 at 1.6 s and back at 2.6 s,
+// synced 1 bar at 240 bpm (1 s -> 0.75 s -> 1 s), at 44.1 / 48 / 96 / 192 kHz, the worst of kPhases probe phases, under
+// kClickMax with zero backstop hits, inside the speed invariants. Its controls: the planted click every click gate reads
+// (clickSweep), and meterSnaps, a meter change that lands the heads at once.
+ClickRun meterClickRun(int mode, long shift, double sr) {
+  const long n = S(3.6, sr), a = S(1.6, sr) + shift, b = S(2.6, sr) + shift;
+  const Vec in = clickProbeAt(n, sr);
+  auto e = mk({{"time.mode", 2}, {"time.div", dv("1 bar")}, {"time.tempoMode", static_cast<double>(mode)}, {"fb.amount", 0}, {"filt.loop.on", 0}, {"mix", 100}}, sr);
+  e->resetStats();
+  const Out o = runMeter(*e, in, in, 240.0, [&](long i) { return (i >= a && i < b) ? std::pair{3, 4} : std::pair{4, 4}; }, {a, b});
+  const auto st = e->speedStats(0), st1 = e->speedStats(1);
+  SpeedStatsView v{std::min(st.sMin, st1.sMin), std::max(st.sMax, st1.sMax), st.clamps + st1.clamps, st.floors + st1.floors + st.overruns + st1.overruns};
+  return {clickM2At(o.L, S(1.2, sr), n, 0.5, sr), v};
+}
+bool meterClick(Detail& d) {
+  for (int mode : {0, 1, 2}) {
+    const auto w4 = worstAtRates([&](std::size_t ri, int j) { return meterClickRun(mode, phaseShift(j, kClickRates[ri]), kClickRates[ri]); });
+    for (std::size_t ri = 0; ri < 4; ++ri) {
+      const PhaseWorst& w = w4[ri];
+      char nm[160];
+      std::snprintf(nm, sizeof nm, "meter 4/4 -> 3/4 -> 4/4, synced 1 bar at 240 bpm, tempoMode %s, %g Hz", echo::labels::kTempoMode[static_cast<std::size_t>(mode)].data(), kClickRates[ri]);
+      if (g_report)
+        std::printf("  REPORT click M2 %-60s %6.3f  (speed %.3f..%.3f, %llu backstop, %llu floor/overrun)\n", nm, w.m2, w.st.sMin, w.st.sMax,
+                    static_cast<unsigned long long>(w.st.clamps), static_cast<unsigned long long>(w.st.floors));
+      REQUIRE(w.st.clamps == 0 && w.st.floors == 0 && w.st.sMax <= kSDecl + 1e-9 && w.st.sMin >= 0.25 - 1e-12,
+              "%s: speed %.3f..%.3f, %llu backstop hits, %llu floor/overrun reads", nm, w.st.sMin, w.st.sMax,
+              static_cast<unsigned long long>(w.st.clamps), static_cast<unsigned long long>(w.st.floors));
+      REQUIRE(w.m2 <= kClickMax, "%s reads M2 %.3f at its worst of %d probe phases (threshold %.3f)", nm, w.m2, kPhases, kClickMax);
+    }
+  }
+  return true;
+}
+
 // The phase sweep's own control (critic T-040 H1, L1): a sweep that renders every case at one phase (the planted
 // phaseSweepCollapsed) would pass every gate by luck, again. Its own check, called once. Three detectors (the
 // plant is caught by the first, the structural one; the other two guard the shift paths of clickRun and reversalRun):
@@ -5211,6 +5369,8 @@ const std::vector<Check> kChecks = {
     {"retrigger: latest target wins, intermediates dropped (SPEC §3.5)", retriggerQueue, {"retargetMidFade"}},
     {"deferral: a time.change flip mid-fade changes nothing", deferral, {"deferralBroken"}},
     {"tempo: synced 1/4 at 60 bpm repeats at exactly 1 s from the first block, no glide in", tempoSync, {"tempoIgnored", "tempoGlidesAtRest"}},
+    {"meter (T-047; horde §12.13's contract test): 1 bar at 120 bpm repeats at 2.000 s in 4/4, 1.500 s in 3/4, 1.750 s in 7/8; a pair that is no meter reads 4/4; only RC-7.4's bar rows move, every note row to the bit", meterBars, {"meterIgnored", "meterGlidesAtRest", "meterDenUnchecked", "meterAllRows"}},
+    {"meter (T-047): a meter change moves a synced bar row as the tempo does (crossfade / glide / follow), never as a key move; a note row does not move; when it acts does not depend on the host's blocks (1, 37, 512)", meterAsTempo, {"meterIsKeyMove", "meterSnaps", "meterAllRows", "meterLandsLate"}},
     {"clamp: synced times fold by halving, free times clamp, 1 ms floor (SPEC §3.4)", clampFold, {"clampTruncates", "noMinFloor"}},
     {"routing: ping-pong alternates; standard never crosses; right wakes; M/S levels; M/S folds to M", routing,
      {"msSign", "pingpongNoCross", "wakeLeftOnly", "msSideGain2"}},
@@ -5265,6 +5425,7 @@ const std::vector<Check> kChecks = {
      phaseSweepWorks, {"phaseSweepCollapsed"}},
     {"click metric over the probe's phase: every exponential-law onset (sweeps, single moves, plain onsets; 44.1 / 48 / 96 / 192 kHz) reads under 2.5 at the worst of 8 half-period phases, zero backstop hits",
      onsetClick, {"expSlewOff"}},
+    {"click metric (T-047): a meter change 4/4 -> 3/4 -> 4/4 on synced 1 bar at 240 bpm, in each tempo mode, reads under 2.5 at the worst of 8 half-period phases at 44.1 / 48 / 96 / 192 kHz, zero backstop hits", meterClick, {"meterSnaps"}},
     {"the exponential law's 0.1 ms bound binds only just after a move (44.1 - 192 kHz; glides 0.01 - 1 s; onsets, reversals, 1 and 2 ms targets, a glide change; modulated): never in a relaxation",
      expSlewBinds, {"expSlewLong", "expSpuriousRetarget", "expSlewOff"}},
     // ---- M3 B4, T-041 ----
@@ -5426,7 +5587,8 @@ bool* plantFlag(std::string_view n) {
       {"paramNoLaw", &paramNoLaw}, {"paramNoName", &paramNoName}, {"normRoundTripOff", &normRoundTripOff},
       {"logLawLinear", &logLawLinear}, {"stepFloors", &stepFloors}, {"shapeStepLawLin", &shapeStepLawLin}, {"shapeLogMinZero", &shapeLogMinZero},
       {"shapeIoRange", &shapeIoRange}, {"shapeEmptyRange", &shapeEmptyRange}, {"shapeStepFraction", &shapeStepFraction},
-      {"hideWrongCondition", &hideWrongCondition}, {"hideTooWide", &hideTooWide}, {"hideInFlightLeaks", &hideInFlightLeaks}, {"fadeReadsXfadeLive", &fadeReadsXfadeLive}, {"landedHeadReadsGlide", &landedHeadReadsGlide},
+      {"hideWrongCondition", &hideWrongCondition}, {"hideTooWide", &hideTooWide}, {"hideInFlightLeaks", &hideInFlightLeaks}, {"fadeReadsXfadeLive", &fadeReadsXfadeLive}, {"landedHeadReadsGlide", &landedHeadReadsGlide}, {"meterIgnored", &meterIgnored}, {"meterIsKeyMove", &meterIsKeyMove}, {"meterSnaps", &meterSnaps}, {"meterGlidesAtRest", &meterGlidesAtRest},
+      {"meterDenUnchecked", &meterDenUnchecked}, {"meterAllRows", &meterAllRows}, {"meterLandsLate", &meterLandsLate},
   };
   for (const auto& p : table)
     if (n == p.n) return p.f;
@@ -5571,6 +5733,7 @@ int main(int argc, char** argv) {
     phaseSweepWorks(d);
     reversalClick(d);
     onsetClick(d);
+    meterClick(d);
     stepClick(d);
     retargetOnMovingHead(d);
     std::printf("  SPEED STRESS %s\n", speedStress(d) ? "clean" : d.c_str());
@@ -5635,7 +5798,8 @@ int main(int argc, char** argv) {
                         "movingHeadStopsDead", "followHandoverStopsDead", "followCapDropsLengthening", "followCapDropsShortening",
                         "followKeepsStaleSpeed", "keyFadeChains", "tempoTickRelatches", "keyedRowSwapped", "stateDropsInactiveKey", "stateTrimsValue",
                         "paramNoLaw", "paramNoName", "normRoundTripOff", "logLawLinear", "stepFloors", "shapeStepLawLin", "shapeLogMinZero",
-                        "shapeIoRange", "shapeEmptyRange", "shapeStepFraction", "hideWrongCondition", "hideTooWide", "hideInFlightLeaks", "landedHeadReadsGlide", "fadeReadsXfadeLive"}) {
+                        "shapeIoRange", "shapeEmptyRange", "shapeStepFraction", "hideWrongCondition", "hideTooWide", "hideInFlightLeaks", "landedHeadReadsGlide", "fadeReadsXfadeLive",
+                        "meterIgnored", "meterIsKeyMove", "meterSnaps", "meterGlidesAtRest", "meterDenUnchecked", "meterAllRows", "meterLandsLate"}) {
     bool guarded = false;
     for (const auto& c : kChecks)
       for (const char* p : c.plants) guarded = guarded || std::string_view(p) == n;

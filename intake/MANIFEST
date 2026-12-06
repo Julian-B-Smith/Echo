@@ -3,6 +3,8 @@
 # Re-pinned 2026-10-23 by poll (D-034): rack-slot-contract.md and SPEC-MODULE-MACROS.md at HYPERSAW d34cd13.
 # Re-pinned 2026-11-24 by poll (D-050 A5 ruling 6): rack-slot-contract.md and module-1.0-bar.md at HYPERSAW 6d0d6a15;
 #   tempo-divisions.md is now RC-7.4 (specs/SPEC-ENGINE.md:764-789 at 6d0d6a15), replacing the 2026-10-19 DIVS list.
+# Re-pinned 2026-12-05 by poll (D-054 ruling 3, T-047): rack-slot-contract.md at horde a756e756 (last changed at 9440c2f0),
+#   which carries §12.12 (ADR-419, the scope tap) and §12.13 (ADR-420, the meter and the by-key switch).
 c8b7627b299d44531788533570e716b7e671efd977ff43ee230cc76a316653e7  SPEC-MODULE-MACROS.md
 a0aeba287b68e1525db1220ade069d5a4ef5b0091a1b6c2b543d104b32651439  legacy/ADR-142-standard-delay.md
 43e88e93a2526cbe3350c855958e7eb3215e4459b78fa5fc4bdb6f236ff1501e  legacy/delay_check.cpp
@@ -10,5 +12,5 @@ a0aeba287b68e1525db1220ade069d5a4ef5b0091a1b6c2b543d104b32651439  legacy/ADR-142
 4b90255ac9f53ea3ee95941c50a38991c086b980c4b5393b26695bed531fef51  legacy/swarm-time-lab.html
 9d6c137ecee97d87052a420b3d12806cecbe0f90a586031782c78260109cf43c  module-1.0-bar.md
 00df3b024778fe13b1a287715bee2ad6dd6119ea97c6c0193207cc96bc1abec8  module-io-gain.md
-7e7549a85f89b8419c4f7060c26f3278a20360eae07f46d18cc43711036d38d1  rack-slot-contract.md
+c44cd62d70f09f54ae6f42467acd3462b067eddadca69f7d9c3cb6482011a902  rack-slot-contract.md
 a53304f8b51e57961e1d8dc0c714e717ecb69bee9e2a7bf22889921a78c3414e  tempo-divisions.md

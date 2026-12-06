@@ -75,19 +75,46 @@ enum P : int {
 };
 
 // horde's standard tempo divisions, SPEC-ENGINE RC-7.4 (intake/tempo-divisions.md), shortest first: the
-// name and the length in quarter notes. Stored by NAME in state. RC-7.4's bar rows are the time
-// signature's bar; Echo has no meter yet (echo-005 Ask 1), so a bar is four quarters (SPEC §3.1).
-struct Division { std::string_view name; double beats; };
+// name, the length in quarter notes IN 4/4, and whether the row is a BAR row. Stored by NAME in state.
+// RC-7.4: "a bar value's length is in bars, a bar being the time signature's". So a bar row's length
+// scales with the meter the host sends beside the tempo (T-047, horde ADR-420), and a note row never
+// does. 1/2D (index 14) sits among the bar rows by its 4/4 length but is a note row: 3/4 of a whole
+// note in every meter (RC-7.4's table). The bar rows are 13 and 15-21.
+struct Division { std::string_view name; double beats; bool bar; };
 inline constexpr std::array<Division, 22> kDivisions{{
-    {"1/32", 0.125},         {"1/16T", 1.0 / 6.0},    {"1/32D", 0.1875},
-    {"1/16", 0.25},          {"1/8T", 1.0 / 3.0},     {"1/16D", 0.375},
-    {"1/8", 0.5},            {"1/4T", 2.0 / 3.0},     {"1/8D", 0.75},
-    {"1/4", 1.0},            {"1/2T", 4.0 / 3.0},     {"1/4D", 1.5},
-    {"1/2", 2.0},            {"1 bar T", 8.0 / 3.0},  {"1/2D", 3.0},
-    {"1 bar", 4.0},          {"2 bars T", 16.0 / 3.0}, {"1 bar D", 6.0},
-    {"2 bars", 8.0},         {"4 bars T", 32.0 / 3.0}, {"2 bars D", 12.0},
-    {"4 bars", 16.0},
+    {"1/32", 0.125, false},         {"1/16T", 1.0 / 6.0, false},    {"1/32D", 0.1875, false},
+    {"1/16", 0.25, false},          {"1/8T", 1.0 / 3.0, false},     {"1/16D", 0.375, false},
+    {"1/8", 0.5, false},            {"1/4T", 2.0 / 3.0, false},     {"1/8D", 0.75, false},
+    {"1/4", 1.0, false},            {"1/2T", 4.0 / 3.0, false},     {"1/4D", 1.5, false},
+    {"1/2", 2.0, false},            {"1 bar T", 8.0 / 3.0, true},   {"1/2D", 3.0, false},
+    {"1 bar", 4.0, true},           {"2 bars T", 16.0 / 3.0, true}, {"1 bar D", 6.0, true},
+    {"2 bars", 8.0, true},          {"4 bars T", 32.0 / 3.0, true}, {"2 bars D", 12.0, true},
+    {"4 bars", 16.0, true},
 }};
+
+// RC-7.4's bar rows, pinned at compile time: 13 and 15 - 21, never 14 (1/2D, a note row). A constant, so a static_assert,
+// not a runtime detector (critic T-047 L2).
+static_assert([] {
+  for (std::size_t i = 0; i < kDivisions.size(); ++i)
+    if (kDivisions[i].bar != (i == 13 || i >= 15)) return false;
+  return true;
+}());
+
+// The meter as quarter notes per bar: num x 4 / den (T-047 criterion 1). Absent, the caller's defaults are
+// 4/4; a numerator or denominator below 1 is not a meter, and reads 4/4, as a bpm of 1 or less reads 120.
+// Any positive pair is admitted (7/8, 5/4, 6/16): RC-7 hands the host's time signature through, and
+// refusing one the host sent would make Echo disagree with horde's own bar (the lead's reading, T-047).
+constexpr double meterQuarters(int num, int den) {
+  return (num >= 1 && den >= 1) ? static_cast<double>(num) * 4.0 / static_cast<double>(den) : 4.0;
+}
+
+// A division's length in quarter notes under a meter of `barQ` quarters a bar. A note row ignores the meter;
+// a bar row is its 4/4 length x barQ / 4. At 4/4 the factor is exactly 1.0, so the product is bit-identical
+// to the 4/4 length (T-047 criterion 4: no render moves at 4/4).
+constexpr double divisionQuarters(int div, double barQ) {
+  const Division& d = kDivisions[static_cast<std::size_t>(div)];
+  return d.bar ? d.beats * (barQ / 4.0) : d.beats;
+}
 
 // The division index for a name. RC-7.4 has no aliases, so none is accepted (T-045).
 constexpr std::optional<int> divisionIndex(std::string_view name) {
