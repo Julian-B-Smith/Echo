@@ -103,11 +103,11 @@ const diff = manifestDiff(specParams, X.ECHO_PARAMS);
 check(diff.length === 0, `manifest: lab ECHO_PARAMS == spec/params.json (${specParams.length} keys, switch declarations included)` + (diff.length ? " — " + diff.slice(0, 4).join("; ") : ""));
 {
   const m1 = JSON.parse(JSON.stringify(specParams)); m1[2].def += 0.5;          // never lands on an integer default
-  const m2 = JSON.parse(JSON.stringify(specParams)); m2.find(p => p.switch).switch += " ";   // the first is time.mode's: still prose (echo-005 Ask 2)
+  const m2 = JSON.parse(JSON.stringify(specParams)); m2.find(p => p.key === "time.div").switch.map.jump.length_s += 0.001;   // a §12.13 by-key entry (T-047)
   const m3 = JSON.parse(JSON.stringify(specParams)); m3.find(p => typeof p.switch === "object").switch.length_s += 0.01;   // a §12.7 object
   const m4 = JSON.parse(JSON.stringify(specParams)); m4.find(p => p.key === "route.mode").display.pop();   // a dropped display name
   plant([m1, m2, m3, m4].every(m => manifestDiff(m, X.ECHO_PARAMS).length > 0),
-    "manifest check detects a planted default change, a planted switch-declaration change (prose and §12.7 object) and a dropped display name");
+    "manifest check detects a planted default change, a planted switch-declaration change (§12.13 by-key entry and §12.7 object) and a dropped display name");
 }
 
 // ---- 4. Determinism and instance isolation (admission row A15): two instances
@@ -277,6 +277,15 @@ function generations(params, sr, lab) {
     return r.L.findIndex(x => x !== 0); };
   check(at60() === 8000, `synced 1/4 at 60 bpm lands at exactly 1 s from the first block (sample ${at60()})`);
   plant(at60({ plant: "tempoFrozen" }) !== 8000, "tempo check detects the host tempo ignored");
+  // The meter (T-047; horde §12.13's contract test): 1 bar at 120 bpm lands at 2.000 s in 4/4 and 1.500 s in 3/4; a
+  // note row (1/4) does not move with it; a pair that is no meter (0/4) reads 4/4.
+  const bar = (num, den, div, lab) => { const r = X.echoRender({ sr: 8000, seconds: 2.2, lab, meterAt: () => [num, den],
+      params: { "time.mode": 2, "time.div": DIV(div), mix: 100, "fb.amount": 0, "filt.loop.on": 0 }, srcL: impulse(blocks(2.2 * 8000)) });
+    return r.L.findIndex(x => x !== 0); };
+  const b44 = bar(4, 4, "1 bar"), b34 = bar(3, 4, "1 bar"), q34 = bar(3, 4, "1/4"), b04 = bar(0, 4, "1 bar");
+  check(b44 === 16000 && b34 === 12000 && q34 === 4000 && b04 === 16000,
+    `meter: 1 bar at 120 bpm lands at ${b44 / 8000} s in 4/4, ${b34 / 8000} s in 3/4 (2.000, 1.500); 1/4 in 3/4 at ${q34 / 8000} s (0.5); 0/4 reads 4/4 (${b04 / 8000} s)`);
+  plant(bar(3, 4, "1 bar", { plant: "meterIgnored" }) !== 12000, "meter check detects the meter ignored (every bar 4/4)");
 }
 
 // ---- 11. Off means off (ADR-142), the dry path is clean, the mix ends are exact.
@@ -573,8 +582,8 @@ function generations(params, sr, lab) {
     return slept > 0 && sameBits(tL.subarray(blocks(3.2 * SR)), sL.subarray(blocks(3.2 * SR)));
   }
   check(pair(X), "sleep/wake: from the wake on, a slept instance equals its never-slept twin (parameters changed while asleep land at their targets)");
-  const runs = build(subst("if (xL === 0 && xR === 0) { this._atRest(bpmEnd); outL[i] = 0; outR[i] = 0; continue; }",
-    "if (xL === 0 && xR === 0) { this._atRest(bpmEnd); this._modStep(1e9); outL[i] = 0; outR[i] = 0; continue; }"));
+  const runs = build(subst("if (xL === 0 && xR === 0) { this._atRest(bpmEnd, barQEnd); outL[i] = 0; outR[i] = 0; continue; }",
+    "if (xL === 0 && xR === 0) { this._atRest(bpmEnd, barQEnd); this._modStep(1e9); outL[i] = 0; outR[i] = 0; continue; }"));
   plant(!pair(runs), "sleep check detects a modulation that keeps running at rest");
 }
 

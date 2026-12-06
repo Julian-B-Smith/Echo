@@ -1706,3 +1706,11 @@ is below 100 %. The suite's spectra rows render only at Mix 100 % (`core/tests/i
 gated yet and no golden is cut, so nothing shipped is wrong; T-034's spectrum page would draw it. The human ruled, on the
 lead's question, to record it as a T-034 criterion (ROADMAP criterion 6) rather than leave it to T-034's build. An
 acceptance-criteria change, authorised here. Not ruled: the fix itself (narrow the window, or refuse), left to T-034.
+
+## D-056 — a block with no meter (0/0) reads 4/4, as built (2026-12-05, the human, by poll)
+
+T-047's critic asked what synced bar rows do when a host drops its meter for one block and sends 0/0: move to 4/4 and back,
+or keep the last meter. As built, a numerator or denominator below 1 reads 4/4 (`meterQuarters` in `params.h`), as a tempo of
+1 bpm or below reads 120, and the change moves a synced bar row under `time.tempoMode` like any meter change (SPEC §3.1, §3.3). The
+human ruled to keep it. Rejected: holding the last meter the host sent. No code, spec or test changes; T-047's trace records
+the ruling.

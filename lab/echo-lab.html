@@ -192,23 +192,31 @@ bit-reproducible. The choices made here are recorded in DECISIONS by poll: <b>Q-
  */
 "use strict";
 
-// horde's standard tempo divisions (RC-7.4, intake/tempo-divisions.md), shortest first, stored by NAME.
-// Beats are quarter notes; the host's bpm counts quarters. A bar row is four quarters until the meter
-// arrives as data (SPEC §3.1, echo-005 Ask 1).
+// horde's standard tempo divisions (RC-7.4, intake/tempo-divisions.md), shortest first, stored by NAME:
+// [name, quarter notes in 4/4, bar row]. The host's bpm counts quarters. A bar row is the meter's bar, which
+// horde's rack sends beside the tempo (T-047, horde ADR-420): its length is the 4/4 length x barQ / 4. A note
+// row (1/2D among them) never reads the meter (SPEC §3.1).
 const ECHO_DIVS = [
-  ["1/32", 0.125], ["1/16T", 1 / 6], ["1/32D", 0.1875], ["1/16", 0.25], ["1/8T", 1 / 3], ["1/16D", 0.375],
-  ["1/8", 0.5], ["1/4T", 2 / 3], ["1/8D", 0.75], ["1/4", 1], ["1/2T", 4 / 3], ["1/4D", 1.5],
-  ["1/2", 2], ["1 bar T", 8 / 3], ["1/2D", 3], ["1 bar", 4], ["2 bars T", 16 / 3], ["1 bar D", 6],
-  ["2 bars", 8], ["4 bars T", 32 / 3], ["2 bars D", 12], ["4 bars", 16],
+  ["1/32", 0.125, false], ["1/16T", 1 / 6, false], ["1/32D", 0.1875, false], ["1/16", 0.25, false], ["1/8T", 1 / 3, false],
+  ["1/16D", 0.375, false], ["1/8", 0.5, false], ["1/4T", 2 / 3, false], ["1/8D", 0.75, false], ["1/4", 1, false],
+  ["1/2T", 4 / 3, false], ["1/4D", 1.5, false], ["1/2", 2, false], ["1 bar T", 8 / 3, true], ["1/2D", 3, false],
+  ["1 bar", 4, true], ["2 bars T", 16 / 3, true], ["1 bar D", 6, true], ["2 bars", 8, true], ["4 bars T", 32 / 3, true],
+  ["2 bars D", 12, true], ["4 bars", 16, true],
 ];
+// The meter in quarter notes a bar, num x 4 / den; a pair that is no meter (below 1) reads 4/4 (SPEC §3.1).
+const echoMeterQ = (num, den) => (Number.isInteger(num) && Number.isInteger(den) && num >= 1 && den >= 1) ? num * 4 / den : 4;   // C++ takes ints
 
 // Switch declarations of the flip-class keys. Nine are §12.7 objects (ADR-309: method, length_s, law);
-// time.mode and time.div stay prose until echo-005 Ask 2 is answered (D-050 A5). The key order inside an
+// time.mode and time.div are §12.13 `by-key` objects on time.change (horde ADR-420; T-047). The key order inside an
 // object is spec/params.json's, because lab_smoke compares them as JSON text. §12.1: a crossfade is
 // equal-gain; §12.2: a seeded jump starts from the value being applied, so the value does not step and
 // only its slope changes; `silent` changes no sound at the flip itself.
-const SW_TIME = "moves the read head: repitch = seeded jump of the read position (continuous, slope within the law's cap); crossfade = equal-gain crossfade, time.xfadeMs; jump = equal-gain crossfade, 3 ms";
-const SW_TIME_MODE = SW_TIME + "; deferred: a flip between sec and hz moves nothing: both read one time.ms and no signal-path state switches";
+const SW_TIME = { method: "by-key", of: "time.change", map: {
+  repitch: { method: "seeded-jump", length_s: 0 },
+  crossfade: { method: "crossfade", length_of: "time.xfadeMs", law: "equal-gain" },
+  jump: { method: "crossfade", length_s: 0.003, law: "equal-gain" } } };
+// time.mode's flip between sec and hz moves nothing (one stored time.ms): SPEC §9 says so; the form cannot.
+const SW_TIME_MODE = SW_TIME;
 const SW_DEFER = { method: "silent", length_s: 0 };  // applies from the next time move
 const SW_XF20 = { method: "crossfade", length_s: 0.02, law: "equal-gain" };
 
@@ -504,7 +512,7 @@ class EchoLab {
   reset() {
     this._clearLoop();
     this.w = 0; this.n = 0;
-    this.bpm = this.bpmPrev = 120;
+    this.bpm = this.bpmPrev = 120; this.barQ = 4;
     this.paramMoved = false; this.timeDirty = false; this.loadLeft = 0; this.loadKeep = false;
     this._snap();
     this.modPhase = 0;
@@ -534,7 +542,8 @@ class EchoLab {
   // The resolved times in samples for this tempo: [L, R, folded]. Pure: _resolveBoth lands them.
   _timesNow(bpm) {
     const p = this.p, sync = this._synced();
-    const base = sync ? ECHO_DIVS[p[EI["time.div"]]][1] * 60 / (bpm > 1 ? bpm : 120) : p[EI["time.ms"]] / 1000;
+    const dv = ECHO_DIVS[p[EI["time.div"]]], q = dv[2] ? dv[1] * (this.barQ / 4) : dv[1];
+    const base = sync ? q * 60 / (bpm > 1 ? bpm : 120) : p[EI["time.ms"]] / 1000;
     let tL = base * (1 + p[EI["time.offL"]] / 100), tR = base * (1 + p[EI["time.offR"]] / 100);
     let folded = false;
     if (sync) while (Math.max(tL, tR) > ECHO_K.maxDelayS) { tL *= 0.5; tR *= 0.5; folded = true; }
@@ -900,10 +909,10 @@ class EchoLab {
   // So an instance horde stopped calling (sleep) and one that kept running on
   // silence are in the same state when the next sound arrives (A16's twin).
   _enterIdle(st) { this._clearLoop(); this.idle = true; st.gates++; }
-  _atRest(bpmEnd) {
+  _atRest(bpmEnd, barQEnd) {
     this._snap();
-    const moved = this.bpm !== bpmEnd;
-    this.bpm = this.bpmPrev = bpmEnd;
+    const moved = this.bpm !== bpmEnd || this.barQ !== barQEnd;
+    this.bpm = this.bpmPrev = bpmEnd; this.barQ = barQEnd;
     if (this.timeDirty || moved) { this._resolveBoth(bpmEnd); this.timeDirty = false; }
     for (let k = 0; k < 2; k++) {
       const h = this.heads[k], T = this.Tt[k];
@@ -929,10 +938,13 @@ class EchoLab {
 
   // ---- process -------------------------------------------------------------
   // bpm: the host tempo for THIS block (data, never a clock; bpm <= 1 -> 120),
-  // interpolated per sample from the previous block's value (D-008).
-  process(inL, inR, outL, outR, n, bpm) {
+  // interpolated per sample from the previous block's value (D-008). num / den: the
+  // host's meter for this block (T-047), 4/4 when absent or no meter; a step, landing on
+  // the block's first running sample, moving a synced bar row as the tempo does.
+  process(inL, inR, outL, outR, n, bpm, num = 4, den = 4) {
     const K = ECHO_K, lab = this.lab, N = this.N, R = this.R, gdc = 0.5 * (1 + R), floor = this.floor;
     const bpmEnd = bpm > 1 ? bpm : 120;
+    const barQEnd = lab.plant === "meterIgnored" ? 4 : echoMeterQ(num, den);
     if (this.idle) this.bpmPrev = bpmEnd;                         // at rest the tempo lands, never glides
     const bpmStart = this.bpmPrev;
     const fin = this.filters[0], floop = this.filters[1], fout = this.filters[2];
@@ -944,8 +956,8 @@ class EchoLab {
       if (!Number.isFinite(xL)) { xL = 0; if (lab.plant !== "silentRepair") this.stats[0].nonfinite++; }
       if (!Number.isFinite(xR)) { xR = 0; if (lab.plant !== "silentRepair") this.stats[1].nonfinite++; }
       if (this.idle) {
-        if (xL === 0 && xR === 0) { this._atRest(bpmEnd); outL[i] = 0; outR[i] = 0; continue; }
-        this._atRest(bpmEnd);
+        if (xL === 0 && xR === 0) { this._atRest(bpmEnd, barQEnd); outL[i] = 0; outR[i] = 0; continue; }
+        this._atRest(bpmEnd, barQEnd);
         for (let k = 0; k < 2; k++) if (this.heads[k].law === "varispeed" || lab.law === "varispeed") this._tapeRebuild(k, this.heads[k]);
         this.idle = false; this.silentRun = 0; this.quietRun = 0;
       }
@@ -969,8 +981,10 @@ class EchoLab {
       // time targets; the tempo is interpolated per sample within the block
       const b = lab.plant === "tempoFrozen" ? 120 : bpmStart + (bpmEnd - bpmStart) * (i + 1) / n;
       const tempoMoved = syncOn && b !== this.bpm; this.bpm = b;
-      if (this.timeDirty || tempoMoved) { this._resolveBoth(b); this.timeDirty = false; }
-      const cls = this.paramMoved ? 1 : tempoMoved ? 2 : 0;       // 1 knob/automation/morph, 2 tempo
+      let meterMoved = false;                                       // the meter: a step, moving a synced bar row only
+      if (this.barQ !== barQEnd) { meterMoved = syncOn && ECHO_DIVS[this.p[EI["time.div"]]][2]; this.barQ = barQEnd; }
+      if (this.timeDirty || tempoMoved || meterMoved) { this._resolveBoth(b); this.timeDirty = false; }
+      const cls = this.paramMoved ? 1 : (tempoMoved || meterMoved) ? 2 : 0;   // 1 knob/automation/morph, 2 tempo (or meter)
       this.paramMoved = false;
       const h0 = this.heads[0], h1 = this.heads[1];
       this._modStep(Math.min(h0.D, h1.D, h0.fade ? Math.min(h0.dA, h0.dB) : Infinity, h1.fade ? Math.min(h1.dA, h1.dB) : Infinity));
@@ -1168,13 +1182,15 @@ function echoRender(spec) {
   const iL = new Float32Array(B), iR = new Float32Array(B), oL = new Float64Array(B), oR = new Float64Array(B);
   const ev = (spec.events || []).slice().sort((a, b) => a.t - b.t);
   const bpmAt = spec.bpmAt || (() => 120);
+  const meterAt = spec.meterAt || (() => [4, 4]);   // [num, den] for the block ending at t (T-047)
   let k = 0;
   for (let o = 0; o < n; o += B) {
     while (k < ev.length && Math.round(ev[k].t * sr) <= o) { e.setParam(ev[k].key, ev[k].v); k++; }
     // Out of range reads as silence; NaN/Inf pass through untouched (the guard's test needs them).
     const sl = spec.srcL, sr2 = spec.srcR || spec.srcL;
     for (let i = 0; i < B; i++) { const j = o + i; iL[i] = j < sl.length ? sl[j] : 0; iR[i] = j < sr2.length ? sr2[j] : 0; }
-    e.process(iL, iR, oL, oR, B, bpmAt((o + B) / sr));
+    const [mn, md] = meterAt((o + B) / sr);
+    e.process(iL, iR, oL, oR, B, bpmAt((o + B) / sr), mn, md);
     for (let i = 0; i < B; i++) { L[o + i] = oL[i]; R[o + i] = oR[i]; }
   }
   return { L, R, trace, stats: e.stats, engine: e };

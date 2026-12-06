@@ -41,6 +41,8 @@ Time, Feedback, Mix and Type (`route.mode`) (§16.4). The other keys' ranges, de
 **Amended 2026-11-24 by D-050 A5** (§3.1, §9, §16.2, §16.4, T-045: `time.div` is horde's RC-7.4 table, shortest first, with no aliases, and its bar rows are four quarter notes
 until horde delivers the meter; the Time entry of the fixed row follows `time.mode`, in two DAW lanes; Type's display names; nine flip keys declare §12.7 `switch` objects; a state line's value is the rest of the line).
 **Amended 2026-11-28 by D-053** (§9, §16.4, T-022: the GUI-21 hide conditions as data; the face).
+**Amended 2026-12-05 by D-054** (§3.1, §3.3, §3.8, §9, §16.4, T-047, on horde ADR-420 and contract §12.13: the meter arrives beside the tempo and a bar row is the meter's bar;
+a meter change moves a synced time as a tempo change does; `time.mode` and `time.div` declare the `by-key` switch, and prose is no longer admitted).
 
 **What this is.** The behaviour Echo must have, stated so the C++ core (M1–M3) can be built and tested against it.
 The machine-readable half is [`params.json`](params.json): every key, unit, range, default, morph class, rate
@@ -130,11 +132,16 @@ earlier list (`3/16`, `3/8`, `2/1`, …) is refused on load. A name may hold spa
 | 7 | `1/4T` | 2/3 | 15 | `1 bar` | 4 | | | |
 
 A note row is a fraction of a whole note, a triplet two thirds and a dotted row three halves of its base; `quarters` is
-that length in quarter notes, written as decimals or thirds so no length reads as a division name (the host's bpm counts quarters). **A bar row is four quarter notes** (`1 bar` = 4, `1 bar D` = 6,
-`4 bars T` = 32/3). RC-7.4 measures a bar in the time signature's bars, but Echo is given bpm and no meter, so it reads every
-bar as 4/4 **until horde answers `echo-005` Ask 1** and delivers the meter as data beside bpm (D-050 A5 ruling 2; the
-`process()` signature stays open until FOUNDATIONS' ABI). The default is `1/4` (index 9). Sync reads the row's quarters × 60 / bpm
-(§3.4 folds anything past 12 s). bpm ≤ 1 falls back to 120; re-sending an unchanged tempo is a no-op.
+that length in quarter notes **in 4/4**, written as decimals or thirds so no length reads as a division name (the host's bpm counts quarters).
+**A bar row is the meter's bar** (RC-7.4: "a bar value's length is in bars, a bar being the time signature's"). horde's rack
+delivers the meter beside the tempo with each process call, as data (horde ADR-420, contract §12.13; D-054): a numerator and a
+denominator, 4/4 when the host sends none. A bar is num × 4 / den quarter notes, so a bar row's quarters are its 4/4 length ×
+num / den (`1 bar` at 120 bpm is 2.000 s in 4/4, 1.500 s in 3/4, 1.750 s in 7/8). The bar rows are 13 and 15 – 21; **`1/2D` (14)
+is a note row** and keeps 3 quarters in every meter, so in 3/4 it ties `1 bar`, as RC-7.4 says it may; no index or order moves.
+A pair whose numerator or denominator is below 1 is not a meter and reads 4/4, as bpm ≤ 1 reads 120; any positive pair is
+admitted (the lead's reading: RC-7 hands the host's time signature through, and refusing one would make Echo's bar disagree with horde's).
+`process()` takes the meter as two trailing arguments, `num = 4, den = 4` (D-054 ruling 2), until FOUNDATIONS' ABI spells the
+transport. The default is `1/4` (index 9). Sync reads the row's quarters × 60 / bpm (§3.4 folds anything past 12 s). bpm ≤ 1 falls back to 120; re-sending an unchanged tempo is a no-op.
 The face's dot and triplet toggles (T-022) filter the steps a gesture on the Division control lands on; they store
 nothing and change no sound, and the stored name stays horde's (D-050 ruling 4).
 
@@ -160,6 +167,12 @@ this one's (D-008), so a ramp never zippers. (So block independence, A3, holds f
 changing tempo the host's per-block values are themselves the data, and different block splits are different
 data.) **At rest (§10) the tempo lands without interpolation**, so a fresh instance, a reset at a transport jump
 or a wake starts on the host's tempo rather than gliding from a stale or default one.
+
+**The meter** (§3.1; T-047) arrives with the tempo, once per block, and is a step, never interpolated: it lands on the block's
+first running sample. A change moves a synced bar row **exactly as a tempo change does**: the move is the tempo's, so
+`time.tempoMode` owns it (§3.8), never `time.change`. It moves nothing for a note row or a free time; it is stored, and read
+when a bar row is next synced. At rest it lands with the tempo. A fresh instance and a reset are in 4/4. Nothing is read from a
+clock or the host: the meter is only the data `process()` is given.
 
 ### 3.4 The 12 s line and its clamp
 
@@ -298,7 +311,9 @@ D = 1 s, +51 cents at 3 s and +1.65 st at 10 s. **`time.tempoMode`** lets each p
 | **glide** (default) | (B) glide through the repitch law, like a control move — **horde's tempo rule as written** ("re-resolved synced values glide through the parameters' own smoothers", `intake/tempo-divisions.md`) | follows a ramp within cents at 0.25 s; a 2× step at 3 s dives up to the cap |
 | **follow** | (C) follow exactly while the move needs ≤ 50 cents, crossfade past it | follows ramps exactly; steps crossfade |
 
-The policy owns a move caused by the tempo alone; a move caused by a key always follows `time.change`. The
+The policy owns a move caused by the tempo alone, and a move caused by the meter (§3.3), which is the tempo's; a move caused by a key always follows `time.change`.
+A meter change (4/4 → 3/4 → 4/4 on a synced `1 bar` at 240 bpm) reads M2 0.198 under crossfade and follow and 0.340 under glide, at 44.1, 48, 96
+and 192 kHz, worst of 8 probe phases, with no backstop hit (T-047). The
 crossfade and follow modes amend horde's rule for the patches that choose them; horde is told so in a notice (a
 ROADMAP follow-up), not asked.
 
@@ -523,11 +538,16 @@ does not step and only its slope changes; it needs a reported click reading and 
 - **`mod.shape`: `{"method": "seeded-jump", "length_s": 0.25}`** — a seeded jump of the modulation offset (a 250 ms value blend, slew-limited), with a planted unseeded reseed as the control.
 - **`mod.seed`: `{"method": "seeded-jump", "length_s": 0}`** — the seed's change is instant (§7); only the offset's slope is bounded, by its slew limit.
 
-**`time.mode` and `time.div` keep prose** until horde answers `echo-005` Ask 2 (a §12.7 form that names `time.change` as the switch's source): they
-move the read head, by the active time-change mode: **repitch = a seeded jump of the read position** (the position is continuous; only its slope
-changes, within the cap); **crossfade = equal-gain, `time.xfadeMs`**; **jump = equal-gain, 3 ms**. A key whose method depends on another key's
-value is new to horde. The planted bare jump is the unseeded control. `time.mode` adds one clause, a deferral: **a flip between sec and hz moves
-nothing**, because both read one `time.ms` and no signal-path state switches. `tools/check_manifest.py` reads both forms, each with its planted controls.
+**`time.mode` and `time.div` declare §12.13's `by-key` object** (horde ADR-420, on Echo's `echo-005`; D-054): they move the read head by the
+active time-change mode, so `time.change` chooses the method:
+`{"method": "by-key", "of": "time.change", "map": {"repitch": {"method": "seeded-jump", "length_s": 0}, "crossfade": {"method": "crossfade", "length_of": "time.xfadeMs", "law": "equal-gain"}, "jump": {"method": "crossfade", "length_s": 0.003, "law": "equal-gain"}}}`.
+**repitch = a seeded jump of the read position** (the position is continuous; only its slope changes, within the cap); **crossfade = equal-gain,
+`time.xfadeMs`** (`length_of` names the key whose value is the length, in its own unit, ms); **jump = equal-gain, 3 ms**. The planted bare jump is
+the unseeded control. **A flip of `time.mode` between sec and hz moves nothing**, because both read one `time.ms` and no signal-path state
+switches; the form has no way to say that one pair of labels is silent, so this sentence says it. `tools/check_manifest.py` reads both object
+forms and refuses a broken one, each refusal with its own planted manifest: horde's two (a `map` missing a label of its `of` key; an `of` that is
+not a stepped key), and Echo's own (a `length_of` naming no key, or not a length; both `length_s` and `length_of`; a label the `of` key lacks; a
+`by-key` chosen by its own key or nested in another; a field the form does not name). Prose is no longer admitted for any key.
 
 **Display names.** `route.mode` also carries `display`, `["Standard", "Ping-Pong", "Mid/Side"]`, parallel to its labels, for horde's three buttons
 (D-050 A5 ruling 4). The saved labels stay `standard`, `pingpong`, `midside`.
@@ -757,8 +777,8 @@ entry has no plain `key`; at most one entry is keyed and its map names at most t
   `midside`. horde maps its lane by v = index / 2 (0, 0.5, 1), so the three labels keep their order (a new label would shift every recorded lane).
 - A fixed control is an ordinary parameter: saved in the state (§16.2), present in every preset, and in A12's round trip, which includes the keyed
   row: a Time lane written to the key the row names, across a `time.mode` flip, loses neither `time.ms` nor `time.div`.
-- Open with horde: `echo-005` Ask 1 (the meter as data beside bpm, so a bar row is the time signature's bar) and Ask 2 (a §12.7 form for
-  `time.mode` and `time.div` that names `time.change` as the switch's source).
+- Both of `echo-005`'s asks are ruled (horde ADR-420, contract §12.13; D-054): the meter arrives beside bpm, so a bar row on the second lane is
+  the time signature's bar (§3.1), and `time.mode` and `time.div` declare the `by-key` switch (§9).
 
 ### 16.5 The tail declaration's mapping
 
